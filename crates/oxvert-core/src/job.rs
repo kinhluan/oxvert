@@ -1,5 +1,8 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+
+use crate::schedule::ContextState;
 
 pub(crate) type LocalFuture = Pin<Box<dyn Future<Output = ()> + 'static>>;
 pub(crate) type SendFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
@@ -11,8 +14,8 @@ pub(crate) enum TaskBody {
 
 pub(crate) struct LocalJob {
     pub task_id: u64,
-    pub context_id: u64,
     pub seq: u64,
+    pub state: Arc<ContextState>,
     pub body: LocalBody,
 }
 
@@ -23,8 +26,8 @@ pub(crate) enum LocalBody {
 
 pub(crate) struct SendJob {
     pub task_id: u64,
-    pub context_id: u64,
     pub seq: u64,
+    pub state: Arc<ContextState>,
     pub body: SendBody,
 }
 

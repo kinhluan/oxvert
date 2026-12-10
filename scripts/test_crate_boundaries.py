@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from check_crate_boundaries import tokio_allowed_by_status, violations
+from check_crate_boundaries import bazel_violations, tokio_allowed_by_status, violations
 
 
 def edge(name, rename=None, kind=None):
@@ -365,6 +365,127 @@ class BoundaryCheck(unittest.TestCase):
             )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("oxvert must not depend on tokio", result.stderr)
+
+
+def _builds(core, eventbus, facade):
+    return [
+        ("oxvert-core", core),
+        ("oxvert-eventbus", eventbus),
+        ("oxvert", facade),
+    ]
+
+
+CORE_BUILD = """
+load("@crates//:defs.bzl", "all_crate_deps")
+rust_library(
+    name = "oxvert-core",
+    deps = all_crate_deps(normal = True),
+)
+"""
+
+EVENTBUS_BUILD = """
+rust_library(
+    name = "oxvert-eventbus",
+    deps = ["//crates/oxvert-core:oxvert-core"],
+)
+"""
+
+FACADE_BUILD = """
+rust_library(
+    name = "oxvert",
+    deps = [
+        "//crates/oxvert-core:oxvert-core",
+        "//crates/oxvert-eventbus:oxvert-eventbus",
+    ],
+)
+"""
+
+
+class BazelBuildCheck(unittest.TestCase):
+    def test_explicit_edges_match_the_crate_graph(self):
+        self.assertEqual(
+            bazel_violations(
+                _builds(CORE_BUILD, EVENTBUS_BUILD, FACADE_BUILD),
+                tokio_allowed=True,
+            ),
+            [],
+        )
+
+    def test_core_eventbus_label_is_forbidden_when_cargo_graph_is_clean(self):
+        core = CORE_BUILD.replace(
+            "all_crate_deps(normal = True)",
+            'all_crate_deps(normal = True) + ["//crates/oxvert-eventbus:oxvert-eventbus"]',
+        )
+        self.assertIn(
+            "oxvert-core BUILD.bazel must not depend on oxvert-eventbus",
+            bazel_violations(_builds(core, EVENTBUS_BUILD, FACADE_BUILD), tokio_allowed=True),
+        )
+
+    def test_core_hyper_label_is_forbidden(self):
+        core = """
+rust_library(
+    name = "oxvert-core",
+    deps = ["@crates//:hyper-1.4.1"],
+)
+"""
+        self.assertIn(
+            "oxvert-core BUILD.bazel must not depend on hyper",
+            bazel_violations(_builds(core, EVENTBUS_BUILD, FACADE_BUILD), tokio_allowed=True),
+        )
+
+    def test_comment_does_not_count_as_a_dependency(self):
+        core = CORE_BUILD + '# deps = ["@crates//:hyper"]\n'
+        self.assertEqual(
+            bazel_violations(
+                _builds(core, EVENTBUS_BUILD, FACADE_BUILD),
+                tokio_allowed=True,
+            ),
+            [],
+        )
+
+    def test_eventbus_without_core_fails(self):
+        eventbus = """
+rust_library(
+    name = "oxvert-eventbus",
+    deps = [],
+)
+"""
+        self.assertIn(
+            "oxvert-eventbus BUILD.bazel must depend on oxvert-core",
+            bazel_violations(_builds(CORE_BUILD, eventbus, FACADE_BUILD), tokio_allowed=True),
+        )
+
+    def test_facade_without_eventbus_fails(self):
+        facade = """
+rust_library(
+    name = "oxvert",
+    deps = ["//crates/oxvert-core:oxvert-core"],
+)
+"""
+        self.assertIn(
+            "oxvert BUILD.bazel must depend on oxvert-eventbus",
+            bazel_violations(_builds(CORE_BUILD, EVENTBUS_BUILD, facade), tokio_allowed=True),
+        )
+
+    def test_tokio_label_fails_while_disallowed(self):
+        core = """
+rust_library(
+    name = "oxvert-core",
+    deps = ["@crates//:tokio"],
+)
+"""
+        self.assertIn(
+            "oxvert-core BUILD.bazel must not depend on tokio",
+            bazel_violations(_builds(core, EVENTBUS_BUILD, FACADE_BUILD), tokio_allowed=False),
+        )
+
+    def test_repository_build_files_have_no_extra_edges(self):
+        root = Path(__file__).resolve().parents[1]
+        files = [
+            (name, (root / "crates" / name / "BUILD.bazel").read_text())
+            for name in ("oxvert-core", "oxvert-eventbus", "oxvert")
+        ]
+        self.assertEqual(bazel_violations(files, tokio_allowed=True), [])
 
 
 if __name__ == "__main__":

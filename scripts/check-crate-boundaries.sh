@@ -13,4 +13,7 @@ python3 "$root/scripts/test_crate_boundaries.py" -q
 cargo metadata --format-version 1 --offline --all-features >"$meta"
 python3 "$root/scripts/check_crate_boundaries.py" \
   --metadata "$meta" \
-  --rfc "$root/docs/rfc/0100-multi-reactor-runtime.md"
+  --rfc "$root/docs/rfc/0100-multi-reactor-runtime.md" \
+  --build "$root/crates/oxvert-core/BUILD.bazel" \
+  --build "$root/crates/oxvert-eventbus/BUILD.bazel" \
+  --build "$root/crates/oxvert/BUILD.bazel"

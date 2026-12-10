@@ -5,13 +5,12 @@ use std::sync::Arc;
 use crate::job::{LocalBody, SendBody};
 use crate::locals::LocalMap;
 use crate::runtime::RuntimeError;
-use crate::schedule::{self, Shared};
+use crate::schedule::{self, ContextState, Shared};
 use crate::tls;
 
 /// `!Send` handle for one context. Local access requires that this id is current.
 pub struct Context {
-    id: u64,
-    reactor: usize,
+    state: Arc<ContextState>,
     shared: Arc<Shared>,
     _not_send: PhantomData<*const ()>,
 }
@@ -19,33 +18,30 @@ pub struct Context {
 /// `Send` handle that enqueues work for one context id.
 #[derive(Clone)]
 pub struct ContextSend {
-    id: u64,
-    reactor: usize,
+    state: Arc<ContextState>,
     shared: Arc<Shared>,
 }
 
 impl Context {
-    pub(crate) fn new(id: u64, reactor: usize, shared: Arc<Shared>) -> Self {
+    pub(crate) fn from_state(state: Arc<ContextState>, shared: Arc<Shared>) -> Self {
         Self {
-            id,
-            reactor,
+            state,
             shared,
             _not_send: PhantomData,
         }
     }
 
     pub fn id(&self) -> u64 {
-        self.id
+        self.state.id
     }
 
     pub fn reactor_id(&self) -> usize {
-        self.reactor
+        self.state.reactor
     }
 
     pub fn send(&self) -> ContextSend {
         ContextSend {
-            id: self.id,
-            reactor: self.reactor,
+            state: Arc::clone(&self.state),
             shared: Arc::clone(&self.shared),
         }
     }
@@ -54,17 +50,17 @@ impl Context {
     pub fn create_on_reactor() -> Result<Self, RuntimeError> {
         let shared = crate::schedule::session().ok_or(RuntimeError::NotOnReactor)?;
         let reactor = tls::reactor().ok_or(RuntimeError::NotOnReactor)?;
-        let (id, reactor) = shared.assign_reactor(Some(reactor));
-        Ok(Self::new(id, reactor, shared))
+        let state = shared.open_context(Some(reactor));
+        Ok(Self::from_state(state, shared))
     }
 
     /// Lends this context's locals. A nested call while the map is borrowed
     /// returns [`RuntimeError::LocalsBusy`] instead of panicking.
     pub fn with_locals<R>(&self, f: impl FnOnce(&mut LocalMap) -> R) -> Result<R, RuntimeError> {
-        if tls::current() != Some(self.id) {
+        if tls::current() != Some(self.state.id) {
             return Err(RuntimeError::WrongContext);
         }
-        tls::with_locals(self.id, f).map_err(|_| RuntimeError::LocalsBusy)
+        tls::with_locals(self.state.id, f).map_err(|_| RuntimeError::LocalsBusy)
     }
 
     /// Runs `f` now when this context is already current on this runtime. Otherwise enqueues it.
@@ -72,15 +68,15 @@ impl Context {
     where
         F: FnOnce() + 'static,
     {
-        if schedule::on_runtime(&self.shared) && tls::current() == Some(self.id) {
-            if self.shared.is_closed(self.id) {
+        if schedule::on_runtime(&self.shared) && tls::current() == Some(self.state.id) {
+            if self.state.is_closed() {
                 return Err(RuntimeError::Closed);
             }
             f();
             return Ok(());
         }
         self.shared
-            .enqueue_local(self.reactor, self.id, LocalBody::Callback(Box::new(f)))
+            .enqueue_local(Arc::clone(&self.state), LocalBody::Callback(Box::new(f)))
     }
 
     /// Closes this context on its reactor.
@@ -95,7 +91,7 @@ impl Context {
     /// then drops that map. An inline [`Context::execute`] is part of the
     /// caller's unit. A second `close` returns `Ok(())`.
     pub fn close(&self) -> Result<(), RuntimeError> {
-        self.shared.close_context(self.reactor, self.id)
+        self.shared.close_context(&self.state)
     }
 
     /// Always enqueues. The callback is not part of the caller's unit.
@@ -104,26 +100,25 @@ impl Context {
         F: FnOnce() + 'static,
     {
         self.shared
-            .enqueue_local(self.reactor, self.id, LocalBody::Callback(Box::new(f)))
+            .enqueue_local(Arc::clone(&self.state), LocalBody::Callback(Box::new(f)))
     }
 
     pub fn spawn_local<F>(&self, future: F) -> Result<(), RuntimeError>
     where
         F: Future<Output = ()> + 'static,
     {
-        if tls::reactor() != Some(self.reactor) {
+        if tls::reactor() != Some(self.state.reactor) {
             return Err(RuntimeError::NotOnReactor);
         }
         self.shared
-            .enqueue_local(self.reactor, self.id, LocalBody::Future(Box::pin(future)))
+            .enqueue_local(Arc::clone(&self.state), LocalBody::Future(Box::pin(future)))
     }
 }
 
 impl Clone for Context {
     fn clone(&self) -> Self {
         Self {
-            id: self.id,
-            reactor: self.reactor,
+            state: Arc::clone(&self.state),
             shared: Arc::clone(&self.shared),
             _not_send: PhantomData,
         }
@@ -131,42 +126,38 @@ impl Clone for Context {
 }
 
 impl ContextSend {
-    pub(crate) fn new(id: u64, reactor: usize, shared: Arc<Shared>) -> Self {
-        Self {
-            id,
-            reactor,
-            shared,
-        }
+    pub(crate) fn from_state(state: Arc<ContextState>, shared: Arc<Shared>) -> Self {
+        Self { state, shared }
     }
 
     pub fn id(&self) -> u64 {
-        self.id
+        self.state.id
     }
 
     pub fn reactor_id(&self) -> usize {
-        self.reactor
+        self.state.reactor
     }
 
     pub fn execute<F>(&self, f: F) -> Result<(), RuntimeError>
     where
         F: FnOnce() + Send + 'static,
     {
-        if schedule::on_runtime(&self.shared) && tls::current() == Some(self.id) {
-            if self.shared.is_closed(self.id) {
+        if schedule::on_runtime(&self.shared) && tls::current() == Some(self.state.id) {
+            if self.state.is_closed() {
                 return Err(RuntimeError::Closed);
             }
             f();
             return Ok(());
         }
         self.shared
-            .enqueue_send(self.reactor, self.id, SendBody::Callback(Box::new(f)))
+            .enqueue_send(Arc::clone(&self.state), SendBody::Callback(Box::new(f)))
     }
 
     /// Closes this context. The local map is dropped on its reactor.
     ///
     /// See [`Context::close`]. Dropping this handle does not close the context.
     pub fn close(&self) -> Result<(), RuntimeError> {
-        self.shared.close_context(self.reactor, self.id)
+        self.shared.close_context(&self.state)
     }
 
     pub fn run_on_context<F>(&self, f: F) -> Result<(), RuntimeError>
@@ -174,7 +165,7 @@ impl ContextSend {
         F: FnOnce() + Send + 'static,
     {
         self.shared
-            .enqueue_send(self.reactor, self.id, SendBody::Callback(Box::new(f)))
+            .enqueue_send(Arc::clone(&self.state), SendBody::Callback(Box::new(f)))
     }
 
     pub fn spawn<F>(&self, future: F) -> Result<(), RuntimeError>
@@ -182,7 +173,7 @@ impl ContextSend {
         F: Future<Output = ()> + Send + 'static,
     {
         self.shared
-            .enqueue_send(self.reactor, self.id, SendBody::Future(Box::pin(future)))
+            .enqueue_send(Arc::clone(&self.state), SendBody::Future(Box::pin(future)))
     }
 }
 

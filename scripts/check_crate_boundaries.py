@@ -7,6 +7,7 @@ that share a name stay separate. A rename in deps[].name is ignored.
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -193,14 +194,192 @@ def _tokio_feature_violations(members, nodes, by_id):
     return found
 
 
+def _strip_comments(text):
+    out = []
+    i = 0
+    in_str = False
+    while i < len(text):
+        char = text[i]
+        if in_str:
+            out.append(char)
+            if char == "\\" and i + 1 < len(text):
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if char == '"':
+                in_str = False
+            i += 1
+            continue
+        if char == "#":
+            while i < len(text) and text[i] != "\n":
+                i += 1
+            continue
+        if char == '"':
+            in_str = True
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
+def _matching_paren(text, open_index):
+    depth = 0
+    i = open_index
+    in_str = False
+    while i < len(text):
+        char = text[i]
+        if in_str:
+            if char == "\\" and i + 1 < len(text):
+                i += 2
+                continue
+            if char == '"':
+                in_str = False
+            i += 1
+            continue
+        if char == '"':
+            in_str = True
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _expression(body, key):
+    match = re.search(r"\b%s\s*=" % re.escape(key), body)
+    if match is None:
+        return None
+    i = match.end()
+    while i < len(body) and body[i] in " \t\r\n":
+        i += 1
+    start = i
+    depth = 0
+    in_str = False
+    while i < len(body):
+        char = body[i]
+        if in_str:
+            if char == "\\" and i + 1 < len(body):
+                i += 2
+                continue
+            if char == '"':
+                in_str = False
+            i += 1
+            continue
+        if char == '"':
+            in_str = True
+        elif char in "([":
+            depth += 1
+        elif char in ")]":
+            if depth == 0:
+                break
+            depth -= 1
+        elif char == "," and depth == 0:
+            break
+        i += 1
+    return body[start:i]
+
+
+def _rust_rules(text):
+    cleaned = _strip_comments(text)
+    rules = []
+    for match in re.finditer(r"\b(rust_library|rust_test|rust_binary)\s*\(", cleaned):
+        open_index = match.end() - 1
+        close_index = _matching_paren(cleaned, open_index)
+        if close_index is None:
+            continue
+        body = cleaned[open_index + 1 : close_index]
+        name_expr = _expression(body, "name")
+        name_match = re.search(r'"([^"]+)"', name_expr or "")
+        deps_expr = _expression(body, "deps") or ""
+        labels = re.findall(r'"([^"]+)"', deps_expr)
+        rules.append((match.group(1), name_match.group(1) if name_match else "", labels))
+    return rules
+
+
+def _label_crate(label):
+    if label.startswith("@crates//:"):
+        name = label.split(":", 1)[1]
+        return re.sub(r"-\d+\.\d+\.\d+.*$", "", name)
+    if label.startswith("//crates/"):
+        rest = label[len("//crates/") :]
+        return rest.split(":", 1)[0].split("/", 1)[0]
+    return None
+
+
+def bazel_violations(files, *, tokio_allowed):
+    """Check deps written in BUILD.bazel, not only the Cargo resolve graph.
+
+    `files` is a list of `(package_name, build_text)` for the three crates.
+    """
+    found = []
+    by_package = {}
+    for package, text in files:
+        by_package[package] = _rust_rules(text)
+
+    for package in REQUIRED_MEMBERS:
+        rules = by_package.get(package)
+        if rules is None:
+            found.append("missing BUILD.bazel for %s" % package)
+            continue
+        labels = []
+        library = None
+        for rule, name, deps in rules:
+            labels.extend(deps)
+            if rule == "rust_library" and name == package:
+                library = deps
+        if library is None:
+            found.append("BUILD.bazel for %s has no rust_library named %s" % (package, package))
+            library = []
+        crates = [crate for crate in (_label_crate(label) for label in labels) if crate]
+        for crate in crates:
+            if crate == "tokio" and not tokio_allowed:
+                found.append("%s BUILD.bazel must not depend on tokio" % package)
+            if package == "oxvert-core" and _forbidden(crate):
+                found.append("oxvert-core BUILD.bazel must not depend on %s" % crate)
+            elif package != "oxvert-core" and _forbidden(crate) and crate not in {
+                "oxvert-core",
+                "oxvert-eventbus",
+            }:
+                found.append("%s BUILD.bazel must not depend on %s" % (package, crate))
+        library_crates = {
+            crate for crate in (_label_crate(label) for label in library) if crate
+        }
+        if package == "oxvert-eventbus" and "oxvert-core" not in library_crates:
+            found.append("oxvert-eventbus BUILD.bazel must depend on oxvert-core")
+        if package == "oxvert":
+            for needed in ("oxvert-core", "oxvert-eventbus"):
+                if needed not in library_crates:
+                    found.append("oxvert BUILD.bazel must depend on %s" % needed)
+        if package == "oxvert-core":
+            for crate in library_crates:
+                if crate in {"oxvert", "oxvert-eventbus"}:
+                    found.append("oxvert-core BUILD.bazel must not depend on %s" % crate)
+    return sorted(set(found))
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description="Check OxVert crate boundaries.")
     parser.add_argument("--metadata", required=True)
     parser.add_argument("--rfc", required=True)
+    parser.add_argument(
+        "--build",
+        action="append",
+        default=[],
+        help="BUILD.bazel path. The parent directory name is the crate.",
+    )
     args = parser.parse_args(argv)
     metadata = json.loads(Path(args.metadata).read_text())
     allowed = tokio_allowed_by_status(Path(args.rfc).read_text())
     found = violations(metadata, tokio_allowed=allowed)
+    if args.build:
+        files = []
+        for path in args.build:
+            build = Path(path)
+            files.append((build.parent.name, build.read_text()))
+        found.extend(bazel_violations(files, tokio_allowed=allowed))
+        found = sorted(set(found))
     if found:
         for item in found:
             print("crate boundary check failed: %s" % item, file=sys.stderr)

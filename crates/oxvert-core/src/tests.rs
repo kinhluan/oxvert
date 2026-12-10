@@ -1,6 +1,6 @@
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 use std::thread;
@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use crate::context::{Context, current_context_id, unit_epoch};
 use crate::runtime::{Builder, Runtime, RuntimeError, ShutdownOutcome};
-use crate::schedule::{SchedEvent, SchedKind, Shared};
+use crate::schedule::{SchedEvent, SchedKind};
+use crate::tls;
 use crate::{join_from_current_thread, shutdown_from_current_thread};
 
 fn auto(reactors: usize, capacity: usize) -> Runtime {
@@ -1388,10 +1389,11 @@ fn drop_panic_still_ends_unit() {
     assert!(reports[0].message.contains("drop-panic"));
     assert_eq!(*log.lock().unwrap(), ["future"]);
     assert_eq!(runtime.permits_in_use(), 0);
-    send.lock().unwrap().take().unwrap().close().unwrap();
+    let handle = send.lock().unwrap().take().unwrap();
+    handle.close().unwrap();
     drive_until(&runtime, || log.lock().unwrap().len() == 2);
     assert_eq!(*log.lock().unwrap(), ["future", "locals"]);
-    assert!(runtime.panic_reports().len() == 1);
+    assert_eq!(runtime.panic_reports().len(), 1);
 }
 
 #[test]
@@ -1399,9 +1401,14 @@ fn pending_drop_panic_returns_permit() {
     let runtime = auto(1, 4);
     let context = runtime.create_context();
     let started = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let context_id = Arc::new(AtomicU64::new(0));
     context
         .spawn(PendingHold {
             started: Arc::clone(&started),
+            log: Arc::clone(&log),
+            context_id: Arc::clone(&context_id),
+            armed: false,
         })
         .unwrap();
     drive_until(&runtime, || started.load(Ordering::SeqCst));
@@ -1411,22 +1418,30 @@ fn pending_drop_panic_returns_permit() {
         ShutdownOutcome::TimedOut
     );
     drive_until(&runtime, || {
-        runtime.permits_in_use() == 0 && !runtime.panic_reports().is_empty()
+        runtime.permits_in_use() == 0
+            && !runtime.panic_reports().is_empty()
+            && log.lock().unwrap().len() == 2
+            && runtime.clear_current().is_some()
     });
     assert_eq!(runtime.permits_in_use(), 0);
-    assert!(
-        runtime.panic_reports()[0]
-            .message
-            .contains("pending-drop-panic")
-    );
+    assert_eq!(*log.lock().unwrap(), ["future", "locals"]);
+    assert_eq!(runtime.clear_current(), Some(None));
+    let reports = runtime.panic_reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].context_id, context_id.load(Ordering::SeqCst));
+    assert!(reports[0].message.contains("pending-drop-panic"));
 }
 
 struct PendingHold {
     started: Arc<AtomicBool>,
+    log: Arc<Mutex<Vec<&'static str>>>,
+    context_id: Arc<AtomicU64>,
+    armed: bool,
 }
 
 impl Drop for PendingHold {
     fn drop(&mut self) {
+        self.log.lock().unwrap().push("future");
         panic!("pending-drop-panic");
     }
 }
@@ -1435,29 +1450,43 @@ impl Future for PendingHold {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, _context: &mut TaskContext<'_>) -> Poll<()> {
-        self.get_mut().started.store(true, Ordering::SeqCst);
+        let hold = self.get_mut();
+        if !hold.armed {
+            let id = tls::current().unwrap();
+            hold.context_id.store(id, Ordering::SeqCst);
+            let log = Arc::clone(&hold.log);
+            tls::with_locals(id, |map| {
+                map.insert(LogDrop {
+                    log,
+                    label: "locals",
+                });
+            })
+            .unwrap();
+            hold.armed = true;
+            hold.started.store(true, Ordering::SeqCst);
+        }
         Poll::Pending
     }
 }
 
 struct UnspawnedProbe {
-    shared: Arc<Shared>,
     id: u64,
     other_id: u64,
-    reactor: usize,
     saw: Arc<AtomicBool>,
 }
 
 impl Drop for UnspawnedProbe {
     fn drop(&mut self) {
-        let own = Context::new(self.id, self.reactor, Arc::clone(&self.shared))
-            .with_locals(|map| map.get::<u32>().copied())
-            .ok()
-            .flatten();
-        let foreign = Context::new(self.other_id, self.reactor, Arc::clone(&self.shared))
-            .with_locals(|map| map.get::<u32>().copied());
+        let current = tls::current();
+        let own = if current == Some(self.id) {
+            tls::with_locals(self.id, |map| map.get::<u32>().copied())
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         self.saw.store(
-            own == Some(7) && matches!(foreign, Err(RuntimeError::WrongContext)),
+            own == Some(7) && current != Some(self.other_id),
             Ordering::SeqCst,
         );
     }
@@ -1487,14 +1516,11 @@ impl Future for HoldForUnspawned {
         let hold = self.get_mut();
         if !hold.armed {
             hold.context.with_locals(|map| map.insert(7u32)).unwrap();
-            let shared = crate::schedule::session().unwrap();
             hold.context
                 .send()
                 .spawn(UnspawnedProbe {
-                    shared,
                     id: hold.context.id(),
                     other_id: hold.other_id,
-                    reactor: hold.context.reactor_id(),
                     saw: Arc::clone(&hold.saw),
                 })
                 .unwrap();

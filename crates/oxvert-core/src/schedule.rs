@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::task::{Context as TaskContext, Poll};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -67,10 +67,6 @@ impl Slot {
 }
 
 struct State {
-    /// Admitted callbacks and tasks that have not finished, panicked, or been dropped.
-    units: HashMap<u64, usize>,
-    /// Contexts whose new submissions are rejected. Dropping a handle does not insert here.
-    closed: HashSet<u64>,
     startup_reports: usize,
     startup_failed: bool,
     alive: usize,
@@ -79,14 +75,95 @@ struct State {
     joins: Vec<std::thread::JoinHandle<()>>,
     #[cfg(test)]
     last_restore: Option<Option<u64>>,
-    panics: Vec<PanicReport>,
+    /// Current context observed while dropping context maps at reactor exit.
+    #[cfg(test)]
+    clear_current: Option<Option<u64>>,
     #[cfg(test)]
     events: Vec<SchedEvent>,
 }
 
-impl State {
-    fn admit(&mut self, context: u64) {
-        *self.units.entry(context).or_default() += 1;
+/// One context's closed flag, in-flight unit count, and panic reports.
+///
+/// Handles and admitted units share this state. It is dropped when the last
+/// handle and the last in-flight unit are gone. Dropping a handle does not
+/// close the context.
+pub(crate) struct ContextState {
+    pub(crate) id: u64,
+    pub(crate) reactor: usize,
+    closed: AtomicBool,
+    units: AtomicUsize,
+    panics: Mutex<Vec<(u64, PanicReport)>>,
+    shared: Weak<Shared>,
+}
+
+impl ContextState {
+    fn new(id: u64, reactor: usize, shared: Weak<Shared>) -> Self {
+        Self {
+            id,
+            reactor,
+            closed: AtomicBool::new(false),
+            units: AtomicUsize::new(0),
+            panics: Mutex::new(Vec::new()),
+            shared,
+        }
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// Reserves one in-flight unit. `Err(true)` means the reservation was rolled
+    /// back and this context is closed with no units left, so its locals can go.
+    fn begin_unit(&self) -> Result<(), bool> {
+        if self.is_closed() {
+            return Err(false);
+        }
+        self.units.fetch_add(1, Ordering::AcqRel);
+        if self.is_closed() {
+            return Err(self.end_unit());
+        }
+        Ok(())
+    }
+
+    /// Ends one unit. The caller must have begun it. Returns whether locals
+    /// should be dropped now.
+    fn end_unit(&self) -> bool {
+        let previous = self.units.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(previous > 0);
+        self.is_closed() && previous == 1
+    }
+
+    fn report_panic(&self, message: String) {
+        let seq = self
+            .shared
+            .upgrade()
+            .map(|shared| shared.next_panic.fetch_add(1, Ordering::Relaxed))
+            .unwrap_or(0);
+        self.panics
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push((
+                seq,
+                PanicReport {
+                    context_id: self.id,
+                    message,
+                },
+            ));
+    }
+
+    fn panic_list(&self) -> Vec<(u64, PanicReport)> {
+        self.panics
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+}
+
+impl Drop for ContextState {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared.registry().remove(&self.id);
+        }
     }
 }
 
@@ -97,19 +174,18 @@ enum Install {
 
 struct Unit {
     task_id: u64,
-    context_id: u64,
+    state: Arc<ContextState>,
     body: TaskBody,
     permit: bool,
     tracked: bool,
     shared: Arc<Shared>,
-    reactor: usize,
 }
 
 impl Unit {
     fn release(&mut self) {
         if self.permit {
             self.permit = false;
-            self.shared.release_permit(self.reactor);
+            self.shared.release_permit(self.state.reactor);
         }
     }
 }
@@ -122,14 +198,13 @@ impl Drop for Unit {
         let body = std::mem::replace(&mut self.body, TaskBody::Callback(None));
         let finish = FinishUnit {
             shared: Arc::clone(&self.shared),
-            context_id: self.context_id,
-            reactor: self.reactor,
+            state: Arc::clone(&self.state),
             release_permit: self.permit,
             tracked: self.tracked,
         };
         self.permit = false;
         self.tracked = false;
-        let _ = run_in_context(&self.shared, self.context_id, || drop(body));
+        let _ = run_in_context(&self.shared, &self.state, || drop(body));
         drop(finish);
     }
 }
@@ -141,8 +216,7 @@ impl Future for Unit {
         let unit = self.get_mut();
         unit.shared.record_poll(unit.task_id);
         let shared = Arc::clone(&unit.shared);
-        let context_id = unit.context_id;
-        let polled = run_in_context(&shared, context_id, || {
+        let polled = run_in_context(&shared, &unit.state, || {
             let _epoch = tls::bump_epoch();
             match &mut unit.body {
                 TaskBody::Callback(slot) => {
@@ -156,7 +230,7 @@ impl Future for Unit {
         });
         match polled {
             Ok(Poll::Pending) => Poll::Pending,
-            Ok(Poll::Ready(())) | Err(_) => {
+            Ok(Poll::Ready(())) | Err(()) => {
                 unit.release();
                 Poll::Ready(())
             }
@@ -176,8 +250,7 @@ impl Drop for RestoreCurrent {
 /// Returns the permit and ends the unit even when the body destructor panics.
 struct FinishUnit {
     shared: Arc<Shared>,
-    context_id: u64,
-    reactor: usize,
+    state: Arc<ContextState>,
     release_permit: bool,
     tracked: bool,
 }
@@ -185,41 +258,55 @@ struct FinishUnit {
 impl Drop for FinishUnit {
     fn drop(&mut self) {
         if self.release_permit {
-            self.shared.release_permit(self.reactor);
+            self.shared.release_permit(self.state.reactor);
         }
         if self.tracked {
-            self.shared.note_unit_ended(self.context_id, self.reactor);
+            self.shared.finish_tracked(&self.state);
         }
     }
 }
 
 struct EndQueued<'a> {
     shared: &'a Shared,
-    reactor: usize,
-    contexts: Vec<u64>,
+    states: Vec<Arc<ContextState>>,
 }
 
 impl Drop for EndQueued<'_> {
     fn drop(&mut self) {
-        for context in self.contexts.drain(..) {
-            self.shared.note_unit_ended(context, self.reactor);
+        for state in self.states.drain(..) {
+            self.shared.finish_tracked(&state);
         }
     }
 }
 
 fn run_in_context<T>(
     shared: &Shared,
-    context_id: u64,
+    state: &ContextState,
     body: impl FnOnce() -> T,
-) -> Result<T, Box<dyn std::any::Any + Send>> {
-    let previous = tls::replace_current(Some(context_id));
+) -> Result<T, ()> {
+    let previous = tls::replace_current(Some(state.id));
     let restore = RestoreCurrent(previous);
     let result = panic::catch_unwind(AssertUnwindSafe(body));
-    if let Err(payload) = &result {
-        shared.report_panic(context_id, panic_message(payload));
-    }
+    let result = match result {
+        Ok(value) => Ok(value),
+        Err(payload) => {
+            // Drop the payload here. A panic from that Drop stays on this path
+            // instead of escaping to Tokio after the report.
+            let message = panic_message(&payload);
+            let dropped = panic::catch_unwind(AssertUnwindSafe(|| drop(payload)));
+            state.report_panic(message);
+            if let Err(again) = dropped {
+                let again_message = panic_message(&again);
+                let _ = panic::catch_unwind(AssertUnwindSafe(|| drop(again)));
+                state.report_panic(again_message);
+            }
+            Err(())
+        }
+    };
     #[cfg(test)]
     shared.record_restore(restore.0);
+    #[cfg(not(test))]
+    let _ = shared;
     drop(restore);
     result
 }
@@ -232,10 +319,14 @@ pub(crate) struct Shared {
     next_rr: AtomicUsize,
     next_task: AtomicU64,
     next_seq: AtomicU64,
+    next_panic: AtomicU64,
     #[cfg(test)]
     ended_units: AtomicU64,
-    /// Runtime-wide state. Lock order is `mu`, then `slots[i]`.
+    /// Live contexts. Values are weak, so a closed context does not stay allocated.
+    contexts: Mutex<HashMap<u64, Weak<ContextState>>>,
+    /// Runtime-wide lifecycle. Lock order is `mu`, then one slot.
     /// Never acquire `mu` while holding a slot lock.
+    /// Enqueue, unit completion, and `is_closed` do not take `mu`.
     mu: Mutex<State>,
     /// Each reactor's admission queue and permit count. `release_permit` and `idle` lock only that reactor.
     slots: Vec<Mutex<Slot>>,
@@ -262,16 +353,16 @@ impl Shared {
             next_rr: AtomicUsize::new(0),
             next_task: AtomicU64::new(1),
             next_seq: AtomicU64::new(1),
+            next_panic: AtomicU64::new(1),
             #[cfg(test)]
             ended_units: AtomicU64::new(0),
+            contexts: Mutex::new(HashMap::new()),
             slots,
             stop: AtomicBool::new(false),
             grace: AtomicBool::new(false),
             notify,
             cv: Condvar::new(),
             mu: Mutex::new(State {
-                units: HashMap::new(),
-                closed: HashSet::new(),
                 startup_reports: 0,
                 startup_failed: false,
                 alive: 0,
@@ -280,11 +371,16 @@ impl Shared {
                 joins: Vec::new(),
                 #[cfg(test)]
                 last_restore: None,
-                panics: Vec::new(),
+                #[cfg(test)]
+                clear_current: None,
                 #[cfg(test)]
                 events: Vec::new(),
             }),
         })
+    }
+
+    fn registry(&self) -> MutexGuard<'_, HashMap<u64, Weak<ContextState>>> {
+        self.contexts.lock().unwrap_or_else(|err| err.into_inner())
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -371,84 +467,100 @@ impl Shared {
         self.lock().alive
     }
 
-    pub(crate) fn assign_reactor(&self, on_reactor: Option<usize>) -> (u64, usize) {
+    pub(crate) fn open_context(self: &Arc<Self>, on_reactor: Option<usize>) -> Arc<ContextState> {
         let reactor = on_reactor.unwrap_or_else(|| {
             let ticket = self.next_rr.fetch_add(1, Ordering::Relaxed);
             ticket % self.reactor_count
         });
         let id = self.next_context.fetch_add(1, Ordering::Relaxed);
-        (id, reactor)
+        let state = Arc::new(ContextState::new(id, reactor, Arc::downgrade(self)));
+        self.registry().insert(id, Arc::downgrade(&state));
+        state
     }
 
     pub(crate) fn enqueue_send(
         &self,
-        reactor: usize,
-        context: u64,
+        state: Arc<ContextState>,
         body: SendBody,
     ) -> Result<(), RuntimeError> {
-        {
-            let mut state = self.lock();
-            if self.stop.load(Ordering::Acquire) {
-                return Err(RuntimeError::Rejected);
-            }
-            if state.closed.contains(&context) {
-                return Err(RuntimeError::Closed);
-            }
-            let mut slot = self.slot(reactor);
-            if slot.permits >= self.capacity {
-                return Err(RuntimeError::AdmissionFull);
-            }
-            slot.permits += 1;
-            state.admit(context);
-            let task_id = self.next_task.fetch_add(1, Ordering::Relaxed);
-            let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let reactor = state.reactor;
+        self.admit(&state, |task_id, seq, state, slot| {
             slot.admission.push_back(SendJob {
                 task_id,
-                context_id: context,
                 seq,
+                state,
                 body,
             });
-        }
+        })?;
         self.notify[reactor].notify_one();
         Ok(())
     }
 
     pub(crate) fn enqueue_local(
         self: &Arc<Self>,
-        reactor: usize,
-        context: u64,
+        state: Arc<ContextState>,
         body: LocalBody,
     ) -> Result<(), RuntimeError> {
+        let reactor = state.reactor;
         if tls::reactor() != Some(reactor) {
             return Err(RuntimeError::NotOnReactor);
         }
-        let (task_id, seq) = {
-            let mut state = self.lock();
-            if self.stop.load(Ordering::Acquire) {
-                return Err(RuntimeError::Rejected);
-            }
-            if state.closed.contains(&context) {
-                return Err(RuntimeError::Closed);
-            }
-            let mut slot = self.slot(reactor);
-            if slot.permits >= self.capacity {
-                return Err(RuntimeError::AdmissionFull);
-            }
-            slot.permits += 1;
-            state.admit(context);
-            let task_id = self.next_task.fetch_add(1, Ordering::Relaxed);
-            let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-            (task_id, seq)
-        };
-        tls::push_local(crate::job::LocalJob {
-            task_id,
-            context_id: context,
-            seq,
-            body,
-        });
+        self.admit(&state, |task_id, seq, state, _slot| {
+            tls::push_local(crate::job::LocalJob {
+                task_id,
+                seq,
+                state,
+                body,
+            });
+        })?;
         self.drain(reactor);
         self.notify[reactor].notify_one();
         Ok(())
+    }
+
+    /// Takes one permit and one unit, then runs `push` while the slot lock is held.
+    fn admit(
+        &self,
+        state: &Arc<ContextState>,
+        push: impl FnOnce(u64, u64, Arc<ContextState>, &mut Slot),
+    ) -> Result<(), RuntimeError> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err(RuntimeError::Rejected);
+        }
+        if let Err(clear) = state.begin_unit() {
+            self.finish_rollback(state, clear);
+            return Err(RuntimeError::Closed);
+        }
+        let task_id = self.next_task.fetch_add(1, Ordering::Relaxed);
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let mut slot = self.slot(state.reactor);
+        if self.stop.load(Ordering::Acquire) || slot.permits >= self.capacity {
+            let rejected = self.stop.load(Ordering::Acquire);
+            drop(slot);
+            self.finish_rollback(state, state.end_unit());
+            return Err(if rejected {
+                RuntimeError::Rejected
+            } else {
+                RuntimeError::AdmissionFull
+            });
+        }
+        slot.permits += 1;
+        push(task_id, seq, Arc::clone(state), &mut slot);
+        Ok(())
+    }
+
+    fn finish_rollback(&self, state: &ContextState, clear: bool) {
+        if clear {
+            self.clear_or_queue(state.reactor, state.id);
+        }
+    }
+
+    fn finish_tracked(&self, state: &ContextState) {
+        #[cfg(test)]
+        self.ended_units.fetch_add(1, Ordering::Release);
+        if state.end_unit() {
+            self.clear_or_queue(state.reactor, state.id);
+        }
     }
 
     pub(crate) fn permits(&self) -> usize {
@@ -469,7 +581,37 @@ impl Shared {
     }
 
     pub(crate) fn panic_reports(&self) -> Vec<PanicReport> {
-        self.lock().panics.clone()
+        let states = {
+            let mut registry = self.registry();
+            let mut dead = Vec::new();
+            let mut alive = Vec::new();
+            for (id, weak) in registry.iter() {
+                match weak.upgrade() {
+                    Some(state) => alive.push(state),
+                    None => dead.push(*id),
+                }
+            }
+            for id in dead {
+                registry.remove(&id);
+            }
+            alive
+        };
+        let mut reports = Vec::new();
+        for state in states {
+            reports.extend(state.panic_list());
+        }
+        reports.sort_by_key(|(seq, _)| *seq);
+        reports.into_iter().map(|(_, report)| report).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_current(&self) -> Option<Option<u64>> {
+        self.lock().clear_current
+    }
+
+    #[cfg(test)]
+    pub(crate) fn note_cleared_current(&self, current: Option<u64>) {
+        self.lock().clear_current = Some(current);
     }
 
     #[cfg(test)]
@@ -620,20 +762,19 @@ impl Shared {
         }
     }
 
-    fn spawn_one(self: &Arc<Self>, reactor: usize, install: Install) {
-        let (task_id, context_id, body) = match install {
-            Install::Send(job) => (job.task_id, job.context_id, send_body(job.body)),
-            Install::Local(job) => (job.task_id, job.context_id, local_body(job.body)),
+    fn spawn_one(self: &Arc<Self>, _reactor: usize, install: Install) {
+        let (task_id, state, body) = match install {
+            Install::Send(job) => (job.task_id, job.state, send_body(job.body)),
+            Install::Local(job) => (job.task_id, job.state, local_body(job.body)),
         };
         self.record_spawn(task_id);
         tokio::task::spawn_local(Unit {
             task_id,
-            context_id,
+            state,
             body,
             permit: true,
             tracked: true,
             shared: Arc::clone(self),
-            reactor,
         });
     }
 
@@ -656,18 +797,17 @@ impl Shared {
         };
         let mut ended = EndQueued {
             shared: self,
-            reactor,
-            contexts: Vec::new(),
+            states: Vec::new(),
         };
         for job in local_jobs {
-            ended.contexts.push(job.context_id);
-            let context_id = job.context_id;
-            let _ = run_in_context(self, context_id, || drop(job));
+            ended.states.push(Arc::clone(&job.state));
+            let state = Arc::clone(&job.state);
+            let _ = run_in_context(self, &state, || drop(job));
         }
         for job in send_jobs {
-            ended.contexts.push(job.context_id);
-            let context_id = job.context_id;
-            let _ = run_in_context(self, context_id, || drop(job));
+            ended.states.push(Arc::clone(&job.state));
+            let state = Arc::clone(&job.state);
+            let _ = run_in_context(self, &state, || drop(job));
         }
     }
 
@@ -704,57 +844,21 @@ impl Shared {
         self.lock().last_restore = Some(restored);
     }
 
-    fn report_panic(&self, context_id: u64, message: String) {
-        self.lock().panics.push(PanicReport {
-            context_id,
-            message,
-        });
-    }
-
-    pub(crate) fn is_closed(&self, context: u64) -> bool {
-        self.lock().closed.contains(&context)
-    }
-
-    /// Marks `context` closed. Locals are dropped on its reactor once no unit of that id remains.
-    pub(crate) fn close_context(&self, reactor: usize, context: u64) -> Result<(), RuntimeError> {
-        let clear = {
-            let mut state = self.lock();
-            if state.closed.contains(&context) {
-                return Ok(());
-            }
-            if self.stop.load(Ordering::Acquire) {
-                return Err(RuntimeError::Rejected);
-            }
-            state.closed.insert(context);
-            state.units.get(&context).copied().unwrap_or(0) == 0
-        };
-        if clear {
-            self.clear_or_queue(reactor, context);
+    /// Marks `state` closed. Locals are dropped on its reactor once no unit remains.
+    pub(crate) fn close_context(&self, state: &ContextState) -> Result<(), RuntimeError> {
+        if state.is_closed() {
+            return Ok(());
+        }
+        if self.stop.load(Ordering::Acquire) {
+            return Err(RuntimeError::Rejected);
+        }
+        if state.closed.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        if state.units.load(Ordering::Acquire) == 0 {
+            self.clear_or_queue(state.reactor, state.id);
         }
         Ok(())
-    }
-
-    fn note_unit_ended(&self, context: u64, reactor: usize) {
-        let clear = {
-            let mut state = self.lock();
-            let left = state
-                .units
-                .get_mut(&context)
-                .map(|count| {
-                    *count = count.saturating_sub(1);
-                    *count
-                })
-                .unwrap_or(0);
-            if left == 0 {
-                state.units.remove(&context);
-            }
-            left == 0 && state.closed.contains(&context)
-        };
-        #[cfg(test)]
-        self.ended_units.fetch_add(1, Ordering::Release);
-        if clear {
-            self.clear_or_queue(reactor, context);
-        }
     }
 
     #[cfg(test)]

@@ -193,7 +193,10 @@ fn reactor_main(shared: Arc<Shared>, index: usize) {
     };
     shared.report_startup(false);
     // Declared before `local`, so it runs after the LocalSet drops its tasks.
-    let _clear_locals = ClearLocals;
+    let _clear_locals = ClearLocals {
+        #[cfg(test)]
+        shared: Arc::clone(&shared),
+    };
     let local = LocalSet::new();
     let shared_loop = Arc::clone(&shared);
     tokio.block_on(local.run_until(async move {
@@ -202,10 +205,15 @@ fn reactor_main(shared: Arc<Shared>, index: usize) {
 }
 
 /// Drops every context map after the reactor's tasks have been dropped.
-struct ClearLocals;
+struct ClearLocals {
+    #[cfg(test)]
+    shared: Arc<Shared>,
+}
 
 impl Drop for ClearLocals {
     fn drop(&mut self) {
+        #[cfg(test)]
+        self.shared.note_cleared_current(tls::current());
         tls::clear_locals();
     }
 }
@@ -224,8 +232,8 @@ impl Runtime {
     }
 
     pub fn create_context(&self) -> ContextSend {
-        let (id, reactor) = self.shared.assign_reactor(caller_reactor(&self.shared));
-        ContextSend::new(id, reactor, Arc::clone(&self.shared))
+        let state = self.shared.open_context(caller_reactor(&self.shared));
+        ContextSend::from_state(state, Arc::clone(&self.shared))
     }
 
     pub fn shutdown(&self, deadline: Duration) -> Result<ShutdownOutcome, RuntimeError> {
@@ -272,6 +280,11 @@ impl Runtime {
     pub fn ended_units(&self) -> u64 {
         self.shared.ended_units()
     }
+
+    #[cfg(test)]
+    pub(crate) fn clear_current(&self) -> Option<Option<u64>> {
+        self.shared.clear_current()
+    }
 }
 
 impl Drop for Runtime {
@@ -288,8 +301,8 @@ pub struct SubmitHandle {
 
 impl SubmitHandle {
     pub fn create_context(&self) -> ContextSend {
-        let (id, reactor) = self.shared.assign_reactor(caller_reactor(&self.shared));
-        ContextSend::new(id, reactor, Arc::clone(&self.shared))
+        let state = self.shared.open_context(caller_reactor(&self.shared));
+        ContextSend::from_state(state, Arc::clone(&self.shared))
     }
 
     pub fn reactors_alive(&self) -> usize {

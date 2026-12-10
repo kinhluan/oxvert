@@ -1,82 +1,83 @@
 # OxVert Architecture
 
-**Status:** Draft / pre-implementation
+**Status:** Implementation snapshot. Destructor-panic cleanup landed in `12b297f`. This page describes current code; accepted contracts remain in RFCs. It does not declare M0 complete or report performance results.
 
-Derived from [oxvert-concept.md](oxvert-concept.md) sections 3 and 4. This file describes direction. It is not an accepted specification.
+## Implemented boundary
 
-## Shape
+`oxvert` is the application facade. `oxvert-core` implements reactor startup, context dispatch, bounded task admission, context-local access and close, panic handling around polls/callbacks, and shutdown. `oxvert-eventbus` remains a placeholder. Verticles, deployment, ResourceScope, worker pools, timers, networking, and distributed messaging are future work.
 
-```text
-                 Application / oxvert facade
-                   |                  |
-             Deployment            Event Bus
-                   |                  |
-                Verticle              |
-                   +--------+---------+
-                            |
-                         Context
-                    /       |       \
-               Resource  Scheduler  Timer / Worker
-                            |
-                         Runtime
-                            |
-                    Dedicated Reactors
-                            |
-                     Tokio / OS I/O
+```mermaid
+flowchart TD
+    App[Application / oxvert facade] --> Owner[Runtime owner on creating thread]
+    App --> Handle[SubmitHandle / ContextSend]
+    Handle --> Admission[Per-reactor admission queue and permits]
+    Admission --> LocalSet[Tokio LocalSet on dedicated reactor thread]
+    LocalSet --> Unit[Unit wrapper around callback or future]
+    Unit --> Context[Current context and local state]
+    Owner --> Stop[Stop admission / drain or cancel / join]
+    Stop --> LocalSet
 ```
 
-Context, scheduler, verticle, resource, and event-bus contracts belong to RFCs. This file describes direction only. It does not decide the serialization unit, `Send` / `!Send` bounds, or queue policy.
+Crate edges: `oxvert` → `oxvert-core`, `oxvert` → `oxvert-eventbus`, and `oxvert-eventbus` → `oxvert-core`. Core depends on Tokio with `rt` and `sync`. Networking and clustering are not core dependencies. See [RFC-0003](rfc/0003-architecture-module-boundaries.md).
 
-Networking, clustering, and observability are optional extensions. The core must not depend on them.
+## Code map
 
-## Reactor and runtime
+| File | Current responsibility |
+|---|---|
+| [runtime.rs](../crates/oxvert-core/src/runtime.rs) | Builder, reactor threads, startup rollback, owner and submit handle, LocalSet lifetime |
+| [schedule.rs](../crates/oxvert-core/src/schedule.rs) | Per-context state, admission, permits, task wrapper, close cleanup, shutdown coordination |
+| [context.rs](../crates/oxvert-core/src/context.rs) | Local and cross-thread handles, inline/enqueue decisions, local access and close |
+| [tls.rs](../crates/oxvert-core/src/tls.rs) | Reactor/current-context markers, context maps, local admission queue |
+| [job.rs](../crates/oxvert-core/src/job.rs) | Send and local task/callback envelopes |
+| [locals.rs](../crates/oxvert-core/src/locals.rs) | TypeId-indexed local values |
+| [facade](../crates/oxvert/src/lib.rs) | Re-exports intended for application code |
+| [runtime example](../crates/oxvert/examples/runtime.rs) | Callback, async task, result collection, shutdown |
 
-Initial candidate: one dedicated OS thread per reactor, each running a Tokio current-thread runtime and `LocalSet`. A context is assigned to a reactor for its lifetime. Runtime owns startup, assignment, cross-thread dispatch, and shutdown.
+## Ownership and execution
 
-Alternatives recorded in the concept: a Tokio multithread runtime (task migration complicates affinity) and a custom Mio runtime (high implementation and maintenance cost). Adopt Tokio first. Do not build a general runtime abstraction until a concrete need emerges. Avoid unnecessary leakage of Tokio internals into the public API.
+Each reactor owns one OS thread running a Tokio current-thread runtime and LocalSet. The runtime owner is `!Send` and remains on the creating thread. SubmitHandle and ContextSend cross threads; Context is `!Send`. Runtime identity is checked separately from context id: numeric context and reactor ids are runtime-local, and must not be treated as globally unique.
 
-## Context
+Contexts retain reactor affinity. Creating a context from a reactor of the same runtime reuses that reactor; callers outside that runtime use round-robin assignment. Cross-runtime callers are outside callers, even when their thread is another OxVert reactor.
 
-The central contract specifies thread affinity, context identity, context-local state, propagation, dispatch ordering, cancellation, resource ownership, and blocking offload. Thread affinity is not equivalent to serial completion of async handlers: futures can interleave at await points. The unit of serialization — a synchronous callback or poll, or a whole asynchronous operation — remains an open RFC decision. A context-wide lock must not be held across await. Same-context request/reply must not deadlock. `Send` versus `!Send` boundaries, safe access to local state, reentrancy, and fairness remain explicit documentation duties for the context RFC.
+The wrapper hands admitted submissions to `spawn_local` in FIFO order. Tokio owns ready queues, wakeup deduplication, and poll order. OxVert does not implement an executor or promise a fixed number of polls between tasks. A non-returning callback, poll, or destructor blocks its reactor. The [LocalSet spike](../experiments/localset-spike/README.md) records version-specific observations, not latency guarantees.
 
-## Scheduler, worker pool, and timers
+One outermost poll/callback is a context execution unit. A Pending return permits interleaving; an already-Ready await does not yield. Inline execute is part of the existing unit and requires the same runtime and current context. Other execute calls enqueue. `run_on_context` always enqueues. Contracts: [RFC-0100](rfc/0100-multi-reactor-runtime.md) and [RFC-0101](rfc/0101-context-execution-semantics.md).
 
-Define bounded task admission, fairness, cross-context dispatch, and event-loop lag detection. Blocking operations run outside reactor threads. Worker capacity, queue limits, and completion dispatch back to the originating context remain to be specified. Tokio `spawn_blocking` cannot generally cancel a task already running; shutdown policy must account for that. Timers need cancellation, a periodic scheduling policy, and missed-tick behavior.
+## Admission and synchronization
 
-## Verticle and deployment
+A permit covers an admitted submission through its task lifetime, including Pending polls. Full admission returns a typed error; waking an existing task takes no new permit. Each reactor has its own queue/permit mutex.
 
-A Verticle is a deployment unit, not necessarily a pure actor. Support start/stop, deployment IDs, instance configuration, failure handling, and cleanup. Proposed lifecycle: CREATED → STARTING → RUNNING → STOPPING → STOPPED, with FAILED paths and rollback of partially started resources. Factory and instance creation, and concurrent deploy/undeploy behavior, remain to be specified.
+Each context has a `ContextState` shared by its handles and by every admitted unit. The closed flag and the in-flight unit count are atomics on that state. Panic reports live on the same state. Enqueue, unit completion, and the inline closed check do not take the runtime-wide mutex. That mutex still covers startup, thread lifetime, and shutdown. When both locks are needed, the order is the runtime mutex and then one reactor slot.
 
-## Resource lifecycle
+A live handle can keep accumulating panic reports for that one context, so process memory can still grow for as long as that handle lives. The state is dropped when the last handle and the last in-flight unit are gone, and a closed context releases its reports with that state.
 
-`ResourceScope` tracks consumers, timers, child tasks, sockets, and other owned resources. Undeployment should stop admission, cancel or drain owned work according to policy, close resources, and report failures. Cleanup ordering, deadlines, idempotency, and orphan-task behavior remain to be defined. Rust `Drop` alone is insufficient for asynchronous cleanup.
+Local state uses checked RefCell borrowing on the reactor. Access requires the current context id; nested borrowing returns LocalsBusy. The entire reactor's local-map collection is borrowed during with_locals, so this is not independent per-map borrowing.
 
-## Local event bus
+## Context close and cleanup
 
-Local messaging comes before network transport. Required operations: send (one eligible consumer), publish (all eligible consumers), and request/reply (correlated response with timeout). Define the address and consumer registry, dispatcher, consumer selection, bounded mailbox, reply registry, codec, headers, delivery options, and interceptor hooks.
+Dropping a context handle does not close the context. Explicit close rejects new submissions and lets previously admitted work finish. A Pending task can therefore delay close indefinitely. Once the last tracked task body has been dropped, its context map is removed on the owning reactor. Cross-runtime close requests enqueue cleanup on that owning runtime.
 
-Use typed APIs at boundaries and a common internal envelope where beneficial. Evaluate `Bytes` for encoded messages versus type-erased in-process payloads. Specify ordering scope, registration races, no-handler errors, mailbox saturation, late replies, cancellation, and cleanup. Do not promise exactly-once delivery. At-most-once is a proposed baseline, subject to a precise specification. Distributed transport is deferred.
+Shutdown stops admission and allows work until the caller's deadline. A timeout stops waiting and signals cancellation; it is not proof of thread exit. Join waits for exit. Owner Drop requests immediate stop if needed, then joins without a deadline. A surviving submit handle does not keep the reactor running. Tasks are dropped before remaining local maps; both run on the reactor thread. Drop cannot force a non-returning user poll/destructor to stop.
 
-## Resource efficiency
+Poll, callback, and destructor panics are caught in `run_in_context`, reported, and the previous current context is restored. The unit still ends. A panic while dropping the panic payload is caught on that path and reported as well. Abort builds terminate the process. A destructor that never returns still blocks the reactor. Panic isolation is not a blanket guarantee for all user code.
 
-Following [concept section 5](oxvert-concept.md#5-build--runtime-efficiency), use explicit registration, small default features, and optional integrations. Budget reactors, workers, queues, and in-flight work against workload and container limits. Prefer event-driven waiting to busy polling; measure allocation, copying, and wakeup costs before optimizing.
+The destructor-panic gap in the [architecture review](reviews/2026-12-10-current-architecture-review.md) was fixed in `12b297f`. `FinishUnit` and `RestoreCurrent` run when the future destructor panics. The review text stays as it was written; its Disposition section records the fix.
 
-Quarkus-inspired build-time preparation is optional and must justify its build cost. Environment-dependent configuration, secrets, sockets, and threads remain runtime concerns. Reactor-count defaults and numerical resource budgets require benchmarks; the current architecture is still a proposal.
+## Build and verification
 
-## Illustrative API
+Cargo owns Cargo.lock and remains the compatibility path. Bazel/Bzlmod/rules_rust builds and tests the three crates beside Cargo, with a separate generated dependency lock. `rust-toolchain.toml` and `MODULE.bazel` pin Rust 1.99.1. The boundary checker reads Cargo metadata and the three `BUILD.bazel` files. Bazel covers the facade integration test and the runtime example. Remote cache and remote execution are not configured. See [RFC-0003](rfc/0003-architecture-module-boundaries.md) for the current build direction.
 
-The concept's builder, deploy, and bus sketches are not implemented and are not stable API commitments. Signatures, trait-object compatibility, and `Send` bounds are RFC decisions.
+At this snapshot, Cargo passes 49 core tests, the facade integration test, and one package-name test in each crate. Format and Clippy pass. The boundary checker has 31 tests. These counts describe this revision, not future coverage or performance. Benchmark methodology is [RFC-0600](rfc/0600-benchmark-methodology.md), currently Proposed; no baseline results are claimed.
 
-## Crate boundaries
+## Known limits and next decisions
 
-Start with three crates:
+- Admission is bounded per reactor by permits. A handle that stays alive can still accumulate panic reports for that context. Context ids still increase for the life of one runtime. There is no measured memory budget for either.
+- Public ids are numeric and runtime-local. Typed identity wrappers may reduce misuse; avoid changing the public API without a concrete use case.
+- Cancellation handles, deadlines for individual operations, async resource cleanup, and lifecycle/deployment remain unimplemented. Context close is not ResourceScope or cancellation.
+- No measured evidence yet establishes low RAM/CPU, startup targets, or throughput superiority. Keep features minimal and measure before adding macros, unsafe code, pooling, or further abstractions.
 
-```text
-oxvert/          facade
-oxvert-core/     reactor, runtime, context, scheduler, worker, timer, resource, verticle, deployment
-oxvert-eventbus/ registry, dispatcher, envelope, codec
-```
+The next engineering step is stress validation, then a reproducible M0 baseline after RFC-0600 is Accepted. No baseline results exist. Broader toolkit features follow that foundation. The core is not complete.
 
-Dependency direction: `oxvert` → `oxvert-core` and `oxvert-eventbus` → `oxvert-core` → Tokio. Optional crates (`oxvert-net`, `oxvert-http`, `oxvert-web`, `oxvert-cluster`, `oxvert-bridge`, `oxvert-metrics`, `oxvert-macros`) are added only when justified. Cargo owns the lockfile and stays the compatibility build. Bazel builds and tests the three crates beside Cargo. Remote cache, remote execution, and a measured compilation baseline are later.
+## License
 
-Project license: [Apache-2.0](../LICENSE), approved by the project owner. Third-party code retains its own license obligations; review those before incorporating upstream code.
+Project license: [Apache-2.0](../LICENSE), approved by the project owner. Third-party code retains its own obligations.
