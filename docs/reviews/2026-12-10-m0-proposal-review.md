@@ -2,13 +2,17 @@
 
 Reviewer: Codex (agent technical review, not an authorized human acceptance).
 
-Scope: RFC-0002, RFC-0100, and RFC-0101 in the working tree based on `bb9112625c80741ece58487a1e68d45e4d0fb345`. That commit does not contain the reviewed edits. The SHA-256 values below identify the RFC files before this report added review links. This report is not an RFC-0000 acceptance record.
+Scope: RFC-0002, RFC-0100, and RFC-0101 in the working tree based on `8e65be952fb2a6a9b0d0d4689dd0d46ea0547403`. That commit does not contain the reviewed edits. The SHA-256 values below identify the RFC files before this report added review links. This report is not an RFC-0000 acceptance record.
 
 | Reviewed file | SHA-256 before review-link insertion |
 |---|---|
 | [0002-vertx-compatibility-model.md](../rfc/0002-vertx-compatibility-model.md) | `06e94a22f4838757cb7391bcecfbbeaa72336cb4f83978acbf5cf25017b5c713` |
 | [0100-multi-reactor-runtime.md](../rfc/0100-multi-reactor-runtime.md) | `f48bcc3f1d1a68349a12a231b4e73f19a8316f2c0b4413fccf0aee59b91e3941` |
 | [0101-context-execution-semantics.md](../rfc/0101-context-execution-semantics.md) | `1871eec1d8dea28162338ca79f5e61fcc6bbd8e89e89103290327c4a3602cf88` |
+
+## Committed review target
+
+The working-tree proposals reviewed above were committed in `b456350ef969022a0249b2be359eb2fe942fe063` after the author/committer email rewrite. The rewritten base above has the same tree as the original base. The three pre-link SHA-256 values remain unchanged; removing only the technical-review link paragraph from each committed RFC reproduces them. RFC-0000 acceptance must cite an existing reviewed commit, rather than the historical working-tree base.
 
 ## Findings and disposition
 
