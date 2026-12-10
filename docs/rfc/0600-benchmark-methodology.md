@@ -47,7 +47,7 @@ The following is the proposal under review. Nothing here has been run.
 
 ### What a baseline is
 
-A baseline is a record of one named workload, taken with the protocol below. [benchmarks/README.md](../benchmarks/README.md) remains the index of metric names. Its result cells stay "not measured" until a result file exists. This RFC adds no result file.
+A baseline is a record of one named workload, taken with the protocol below. [benchmarks/README.md](../benchmarks/README.md) remains the index of metric names. Its result cells stay "not measured" until a result file exists. The index gives runtime startup-to-ready, process cold start, dispatch latency, and CPU time per dispatch their own rows. The concept's cold-startup label, under 50 ms, stays on a separate row. A measured result is recorded on the metric's own row. This RFC adds no result file.
 
 A later result is a new file under `docs/benchmarks/results/`. The file names the git commit it measured. It does not replace an aspirational figure with a gate, and it does not edit the concept's target table.
 
@@ -77,7 +77,7 @@ Release is the profile for the M0 runtime series. A `dev` run is a different ser
 
 ### Clocks and units
 
-Durations inside one process use a monotonic clock. Process cold start uses the parent's wall clock around process creation, because a monotonic clock does not survive `exec`.
+Elapsed time uses a monotonic clock. For process cold start, the parent reads that clock immediately before spawn and again after it has read the child's `ready` line. The sample is that difference. Both reads stay in the parent. The parent does not pass a timestamp to the child, and the child does not supply the clock reading. A monotonic clock is not affected by system clock updates. The reference point is undefined, so only the difference of two reads is a duration ([time.monotonic](https://docs.python.org/3/library/time.html#time.monotonic)).
 
 RSS is the operating system's resident set size for the benchmark process, not the allocator's allocated-byte counter.
 
@@ -99,7 +99,7 @@ These counts make two records of the same workload comparable. They are not perf
 | Dispatch latency | 10 submits | 50 submits | minimum, median, and maximum of the 50 |
 | Idle RSS and idle CPU | none | 5 processes | median of the 5; each process observes one 10 s interval |
 | CPU time per dispatch | the 10 warmup submits | the same 50 submits | process CPU time across those 50, divided by 50 |
-| Build wall time | none | 3 commands | median of the 3 |
+| Build wall time | none | 3 commands | median of the 3; each command is timed after its own untimed reset |
 
 The idle interval is 10 seconds of wall time. A different interval is a different series. The 10 seconds are the stated observation window, not a limit the runtime must meet.
 
@@ -113,7 +113,7 @@ After the samples, the creating thread drops the owner and the process exits. A 
 
 **Runtime startup-to-ready.** In a process that is already running, mark the monotonic clock immediately before the startup call. Mark it again when that call returns success. The difference is the sample. A returned error is not a sample. Rollback of a failed startup is not a successful startup time.
 
-**Process cold start.** A parent spawns the benchmark binary. The child starts the runtime, creates one context, and then writes one `ready` line to stdout. The parent measures wall time from the spawn until it has read that line. The child then waits until the parent closes its input. The child drops the owner and exits. A missing `ready` line, a non-zero exit, or a child that does not exit makes the sample invalid. This duration includes the loader and the Rust runtime. It is not substituted for runtime startup-to-ready, and neither duration is compared with the concept's 50 ms label.
+**Process cold start.** A parent spawns the benchmark binary. The child starts the runtime, creates one context, and then writes one `ready` line to stdout. The parent reads a monotonic clock immediately before the spawn and again after it has read that line. The difference is the sample. The child then waits until the parent closes its input. The child drops the owner and exits. A missing `ready` line, a non-zero exit, or a child that does not exit makes the sample invalid. This duration includes the loader and the Rust runtime. It is not substituted for runtime startup-to-ready, and neither duration is compared with the concept's 50 ms label.
 
 **Idle RSS and idle CPU.** Start the runtime, create one context, and submit nothing. After that setup returns, sleep the creating thread for 10 seconds. The creating thread does not spin. Read RSS at the end of the interval. Compute idle CPU across the interval. Drop the owner only after the read. Five fresh processes supply the five samples. The median RSS and the median idle-CPU fraction are the recorded values.
 
@@ -125,12 +125,18 @@ After the samples, the creating thread drops the owner and the process exits. A 
 
 Build measurements are not part of the M0 runtime series and are not required to start M0.
 
-Run `cargo check --workspace` and `cargo build --workspace --timings` as separate workloads. Record wall time. For a release build, also record the size of the produced binaries and the resolved package count from `cargo metadata --format-version 1`. Keep these four cache states in separate records:
+Run `cargo check --workspace` and `cargo build --workspace --timings` as separate workloads. Record the monotonic elapsed time of the timed command. For a release build, also record the size of the produced binaries and the resolved package count from `cargo metadata --format-version 1`. Keep these four cache states in separate records:
 
 - `clean`: empty `target` directory, and no extra compiler cache.
 - `warm`: the same command again, with no source change.
 - `incremental`: one recorded source edit, then the same command.
 - `CI`: the CI job's own command. A CI record is not compared with a laptop record.
+
+The build row records three timed commands and reports their median. Restore that command's cache state before every sample. Start the timer after the restore. The restore is preparation, and its time is omitted from the sample.
+
+- Before each `clean` sample, remove `target` and the extra compiler cache named in the record. Three commands left to reuse one `target` directory yield one clean sample and two warm samples.
+- Before each `warm` sample, run the same command once with no source change and leave that run untimed. Time the next run. The untimed run is what leaves the cache warm.
+- Before each `incremental` sample, restore the recorded source base and the build cache of that base, then apply the one recorded source edit. Time the command that follows the edit. One edit followed by three commands yields one incremental sample and two warm samples, because the later commands see no further change. The restore and the edit are preparation.
 
 Do not average those four states. The Cargo commands above define the Cargo compatibility series. Bazel is the primary build/test direction under RFC-0603; record its exact targets, Bazel/rules_rust versions, Rust toolchain, flags, execution platform, daemon state, and local/remote cache state in a separate series. Compare build systems only with equivalent workloads and compiler settings; remote cache hits are not cold compiler measurements. Remote execution is a separate series after platform validation. `sccache`, Cranelift, LLD, and mold remain separate experiments.
 
@@ -162,14 +168,14 @@ None. This RFC adds no type, no binary, and no bench target.
 These apply if the proposal is accepted. They are not implemented, and no record has been taken.
 
 - A baseline record contains every field in the record list. An omitted field means the file is not a baseline.
-- Process cold start and runtime startup-to-ready are different metrics. Neither is a pass/fail use of the concept's 50 ms figure.
+- Process cold start and runtime startup-to-ready are different metrics. Process cold start is the parent's monotonic-clock difference from immediately before spawn until the parent has read `ready`. Neither is a pass/fail use of the concept's 50 ms figure.
 - The M0 runtime series uses one reactor, the release profile, and the workspace's default release settings.
 - Idle observation starts after startup and context creation, with no submissions, and the owner stays alive until the observation ends.
 - Dispatch latency is one queued callback at a time, from before the submit call until the callback starts. Inline `execute` is not the dispatch sample.
 - RSS is the operating-system resident size. Linux and macOS RSS numbers are not compared.
 - Idle CPU is process CPU time over the wall interval, as a fraction of one core, with the numerator and the denominator stored.
 - Protocol constants are part of the series identity. They are not budgets.
-- A build cache state is not averaged with another cache state.
+- A build cache state is not averaged with another cache state. Each of the three build samples starts from an untimed reset to that sample's cache state. The reset is outside the measured time.
 - An invalid sample is not a result.
 - This RFC adds no CI gate and no numerical budget.
 
@@ -226,6 +232,7 @@ None. Status stays Draft until a reviewer writes a row here with the date, login
 ## References
 
 - [benchmarks/README.md](../benchmarks/README.md)
+- [time.monotonic](https://docs.python.org/3/library/time.html#time.monotonic)
 - [oxvert-concept.md](../oxvert-concept.md), section 5
 - RFC-0005
 - RFC-0100
