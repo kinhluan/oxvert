@@ -3,14 +3,14 @@
 - Status: Proposed
 - Authors:
 - Created: 2026-12-10
-- Updated: 2026-12-10
+- Updated: 2026-12-10 (harness)
 - Depends on: 0005, 0100, 0101
 - Tracking issue:
 - Upstream reference (tag/commit/path): the pin in [vertx-pin.md](../upstream/vertx-pin.md). This RFC does not treat a Vert.x timing as an OxVert result.
 
 ## Summary
 
-This RFC proposes how an OxVert baseline is measured and recorded. The M0 set is startup-to-ready, process cold start, idle RSS, idle CPU, context-dispatch latency, and CPU time per dispatch operation. Build timings stay a separate series. No figure is a pass/fail threshold, a CI gate, or a budget. The method is Proposed. It does not accept RFC-0005, RFC-0100, or RFC-0101, and it does not open M0.
+This RFC proposes how an OxVert baseline is measured and recorded. The M0 set is startup-to-ready, process cold start, idle RSS, idle CPU, context-dispatch latency, and CPU time per dispatch operation. Build timings stay a separate series. No figure is a pass/fail threshold, a CI gate, or a budget. The harness that runs the M0 runtime series is the example binary `crates/oxvert/examples/m0_baseline.rs`, wrapped by `scripts/m0-baseline.sh`.
 
 ## Motivation
 
@@ -28,10 +28,10 @@ Goals:
 
 Non-goals:
 
-- Measuring anything in this change. Every current result remains "not measured".
+- Recording a result in this RFC. A result is a separate file under `docs/benchmarks/results/`.
 - Choosing a numerical budget. That is reserved RFC-0613.
 - Adding a CI gate. That is RFC-0601, and only after a baseline record exists and a review accepts a budget.
-- Implementing a harness, adding a bench target, or adding a dependency.
+- A Cargo bench target, Criterion, or a runtime dependency. The harness is an example binary; its one addition is a Unix-only dev-dependency on `libc` for `getrusage`.
 - Adopting the candidate Cargo profiles in the concept. Those stay unadopted until a record compares them.
 - Comparing OxVert with Vert.x in one result row.
 
@@ -109,15 +109,15 @@ The M0 series uses one reactor. RFC-0100 has not chosen a product default. A rec
 
 The creating thread starts the runtime and holds the owner. It is not a reactor thread. Tasks, when the procedure needs them, use a submit handle. The owner is not dropped during a timed sample. Dropping it would request stop, as RFC-0100 specifies, and the sample would no longer be idle or in service.
 
-After the samples, the creating thread drops the owner and the process exits. A reactor thread that is still alive after that drop makes the record invalid.
+After the samples, the creating thread stops the runtime and the process exits. The harness stops it with an explicit shutdown under a harness watchdog and then checks that no reactor thread is alive. An outcome other than `Stopped`, or a reactor thread still alive, makes the record invalid.
 
 **Runtime startup-to-ready.** In a process that is already running, mark the monotonic clock immediately before the startup call. Mark it again when that call returns success. The difference is the sample. A returned error is not a sample. Rollback of a failed startup is not a successful startup time.
 
-**Process cold start.** A parent spawns the benchmark binary. The child starts the runtime, creates one context, and then writes one `ready` line to stdout. The parent reads a monotonic clock immediately before the spawn and again after it has read that line. The difference is the sample. The child then waits until the parent closes its input. The child drops the owner and exits. A missing `ready` line, a non-zero exit, or a child that does not exit makes the sample invalid. This duration includes the loader and the Rust runtime. It is not substituted for runtime startup-to-ready, and neither duration is compared with the concept's 50 ms label.
+**Process cold start.** A parent spawns the benchmark binary. The child starts the runtime, creates one context, and then writes one `ready` line to stdout. The parent reads a monotonic clock immediately before the spawn and again after it has read that line. The difference is the sample. The child then waits until the parent closes its input. The child stops the runtime and exits. A missing `ready` line, a non-zero exit, or a child that does not exit makes the sample invalid. This duration includes the loader and the Rust runtime. It is not substituted for runtime startup-to-ready, and neither duration is compared with the concept's 50 ms label.
 
-**Idle RSS and idle CPU.** Start the runtime, create one context, and submit nothing. After that setup returns, sleep the creating thread for 10 seconds. The creating thread does not spin. Read RSS at the end of the interval. Compute idle CPU across the interval. Drop the owner only after the read. Five fresh processes supply the five samples. The median RSS and the median idle-CPU fraction are the recorded values.
+**Idle RSS and idle CPU.** Start the runtime, create one context, and submit nothing. After that setup returns, sleep the creating thread for 10 seconds. The creating thread does not spin. Read RSS at the end of the interval. Compute idle CPU across the interval. Stop the runtime only after the read. Five fresh processes supply the five samples. The median RSS and the median idle-CPU fraction are the recorded values.
 
-**Dispatch latency.** Use one process, one reactor, and one context on that reactor. The creating thread submits one callback through the cross-thread path. The callback is not inline `execute`, because the caller is not the reactor. The callback writes a monotonic timestamp as its first action and then returns. Latency is the time from immediately before the submit call until that timestamp. One callback is in flight at a time: the next submit waits until the previous callback has returned. This is not a throughput run, and it does not fill the admission queue. Ten warmup submits are discarded. The next 50 are the samples.
+**Dispatch latency.** Use one process, one reactor, and one context on that reactor. The creating thread submits one callback through the cross-thread path. The callback is not inline `execute`, because the caller is not the reactor. The callback reads a monotonic clock as its first action and sends that reading to the creating thread as its last action. The creating thread blocks on that message; it does not spin. Latency is the time from immediately before the submit call until that timestamp. One callback is in flight at a time: the next submit waits until the previous callback's message has arrived, so the callback body has finished. This is not a throughput run, and it does not fill the admission queue. Ten warmup submits are discarded. The next 50 are the samples.
 
 **CPU time per dispatch operation.** Across those same 50 submits, divide the increase in process CPU time by 50. The 10 warmup submits are outside that interval. The quotient is the CPU time per completed dispatch for this workload only. A later bus or request/reply operation is a different workload and gets its own quotient. It does not overwrite this one.
 
@@ -161,11 +161,18 @@ A harness may carry a watchdog so a stuck drop does not hang the run. The watchd
 
 ## Public API and examples
 
-None. This RFC adds no type, no binary, and no bench target.
+No public type. The harness is an example binary of the facade crate:
+
+```text
+cargo run --release -p oxvert --example m0_baseline -- all
+./scripts/m0-baseline.sh --machine-idle > docs/benchmarks/results/<file>.md
+```
+
+The binary prints `key: value` lines. The script adds the record fields and refuses a dirty working tree, because a record names one committed revision.
 
 ## Normative semantics and invariants
 
-These apply if the proposal is accepted. They are not implemented, and no record has been taken.
+These apply once the proposal is accepted.
 
 - A baseline record contains every field in the record list. An omitted field means the file is not a baseline.
 - Process cold start and runtime startup-to-ready are different metrics. Process cold start is the parent's monotonic-clock difference from immediately before spawn until the parent has read `ready`. Neither is a pass/fail use of the concept's 50 ms figure.
@@ -195,7 +202,7 @@ No numerical resource budget is a CI gate. Reserved RFC-0613 is where a later re
 
 ## Compile-time and runtime impact
 
-This change adds no crate, no dependency, and no CI job. A later implementation of the harness is a separate change after M0 code exists. That change still does not add a threshold.
+The harness adds no crate and no CI job. It adds a Unix-only dev-dependency on `libc` to the facade crate. A dev-dependency is not part of the library graph that RFC-0003 limits, and the library still depends only on Tokio `rt` and `sync`. The harness adds no threshold.
 
 ## Security and observability
 
@@ -211,7 +218,7 @@ Records omit secrets, tokens, and production data. No metric backend is introduc
 
 ## Conformance tests and benchmarks
 
-This change adds no Rust test and no result file. A later result file is checked against the invariants above before the index leaves "not measured" for that metric. The check is editorial until RFC-0601 defines enforcement.
+The harness is not a test and adds no result file. A later result file is checked against the invariants above before the index leaves "not measured" for that metric. The check is editorial until RFC-0601 defines enforcement.
 
 The M0 runtime series, once an implementation exists, is the six procedures in the protocol table except build wall time. Build wall time is the separate series.
 
@@ -223,7 +230,6 @@ There is no previous OxVert baseline to migrate. Existing "not measured" cells s
 
 - The product's default reactor count and queue capacity. The M0 series does not wait for them. It records one reactor.
 - The CI machine's CPU, memory, and whether it is shared. A CI record cannot be compared with a laptop record until both records exist and match the comparison rules.
-- Whether the first harness is an example binary or a Cargo bench target. This RFC adds neither.
 
 ## Review record
 
