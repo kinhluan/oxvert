@@ -79,3 +79,16 @@ M0 code starts in a separate plan after all of the following are true:
 - [x] RFC-0100 and RFC-0101 exist and their design sections are still unwritten
 - [x] Workspace `cargo test --workspace` passes
 - [ ] A reviewer accepts the runtime and context contracts
+
+## Next plan
+
+The next plan is `M0 reactor and context`. It may add code under `crates/oxvert-core` only after a reviewer accepts contracts for:
+
+- assigning a context to one reactor for the life of that context
+- the serialization unit: a synchronous callback or poll, or a whole asynchronous task
+- the `Send` / `!Send` boundary of a handle
+- a bounded queue policy
+- shutdown that rejects new work and leaves no reactor thread behind
+- panic behavior under the chosen unwind or abort policy
+
+That plan adds Tokio with the features RFC-0100 names explicitly, and it adds tests for the M0 checklist in concept section 7. This startup plan does not implement that code.
