@@ -149,6 +149,46 @@ fn off_reactor_contexts_use_round_robin() {
 }
 
 #[test]
+fn context_from_another_runtime_uses_off_reactor_assignment() {
+    let runtime_a = auto(1, 4);
+    let runtime_b = auto(2, 4);
+    let on_b = runtime_b.create_context();
+    assert_eq!(on_b.reactor_id(), 0);
+    let on_b = runtime_b.create_context();
+    assert_eq!(on_b.reactor_id(), 1);
+    let handle_a = runtime_a.submit_handle();
+    let assigned = Arc::new(Mutex::new(None));
+    let ran = Arc::new(AtomicBool::new(false));
+    let seen_thread = Arc::new(Mutex::new(None));
+    on_b.run_on_context({
+        let assigned = Arc::clone(&assigned);
+        let ran = Arc::clone(&ran);
+        let seen_thread = Arc::clone(&seen_thread);
+        move || {
+            let context = handle_a.create_context();
+            *assigned.lock().unwrap() = Some(context.reactor_id());
+            context
+                .run_on_context({
+                    let ran = Arc::clone(&ran);
+                    let seen_thread = Arc::clone(&seen_thread);
+                    move || {
+                        *seen_thread.lock().unwrap() = Some(thread::current().id());
+                        ran.store(true, Ordering::SeqCst);
+                    }
+                })
+                .unwrap();
+        }
+    })
+    .unwrap();
+    drive_until(&runtime_b, || assigned.lock().unwrap().is_some());
+    assert_eq!(*assigned.lock().unwrap(), Some(0));
+    drive_until(&runtime_a, || ran.load(Ordering::SeqCst));
+    assert_eq!(*seen_thread.lock().unwrap(), runtime_a.reactor_thread_id(0));
+    assert!(runtime_a.panic_reports().is_empty());
+    assert!(runtime_b.panic_reports().is_empty());
+}
+
+#[test]
 fn context_does_not_migrate() {
     let runtime = auto(2, 8);
     let context = runtime.create_context();
@@ -280,7 +320,31 @@ fn shutdown_timeout_is_not_stopped() {
         runtime.shutdown(Duration::from_millis(40)).unwrap(),
         ShutdownOutcome::TimedOut
     );
-    assert!(runtime.reactors_alive() >= 1);
+}
+
+#[test]
+fn shutdown_timeout_lets_the_reactor_exit() {
+    let runtime = auto(1, 4);
+    let context = runtime.create_context();
+    let gate = Gate::pending();
+    let started = Arc::clone(&gate.started);
+    let dropped_on = Arc::clone(&gate.dropped_on);
+    context.spawn(gate).unwrap();
+    wait_flag(&started);
+    let reactor = runtime.reactor_thread_id(0).unwrap();
+    assert_eq!(
+        runtime.shutdown(Duration::from_millis(100)).unwrap(),
+        ShutdownOutcome::TimedOut
+    );
+    let began = Instant::now();
+    while runtime.reactors_alive() != 0 {
+        if began.elapsed() > Duration::from_secs(2) {
+            panic!("reactor stayed alive after timeout");
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(*dropped_on.lock().unwrap(), Some(reactor));
+    assert_eq!(context.spawn(async {}), Err(RuntimeError::Rejected));
 }
 
 #[test]
@@ -322,7 +386,6 @@ fn drop_after_shutdown_timeout_joins_the_same_thread() {
         runtime.shutdown(Duration::from_millis(40)).unwrap(),
         ShutdownOutcome::TimedOut
     );
-    assert!(runtime.reactors_alive() >= 1);
     drop(runtime);
     assert_eq!(*dropped_on.lock().unwrap(), Some(reactor));
 }
@@ -833,6 +896,43 @@ fn execute_of_another_context_does_not_run_inline() {
     });
     assert!(during_caller.load(Ordering::SeqCst));
     assert!(ran.load(Ordering::SeqCst));
+}
+
+#[test]
+fn execute_of_another_runtime_does_not_run_inline() {
+    let runtime_a = auto(1, 4);
+    let runtime_b = auto(1, 4);
+    let context_a = runtime_a.create_context();
+    let context_b = runtime_b.create_context();
+    assert_eq!(context_a.id(), context_b.id());
+    let seen_thread = Arc::new(Mutex::new(None));
+    let caller_done = Arc::new(AtomicBool::new(false));
+    context_b
+        .run_on_context({
+            let context_a = context_a.clone();
+            let seen_thread = Arc::clone(&seen_thread);
+            let caller_done = Arc::clone(&caller_done);
+            move || {
+                context_a
+                    .execute({
+                        let seen_thread = Arc::clone(&seen_thread);
+                        move || {
+                            *seen_thread.lock().unwrap() = Some(thread::current().id());
+                        }
+                    })
+                    .unwrap();
+                caller_done.store(true, Ordering::SeqCst);
+            }
+        })
+        .unwrap();
+    drive_until(&runtime_b, || caller_done.load(Ordering::SeqCst));
+    drive_until(&runtime_a, || seen_thread.lock().unwrap().is_some());
+    let thread_a = runtime_a.reactor_thread_id(context_a.reactor_id());
+    let thread_b = runtime_b.reactor_thread_id(context_b.reactor_id());
+    assert_eq!(*seen_thread.lock().unwrap(), thread_a);
+    assert_ne!(*seen_thread.lock().unwrap(), thread_b);
+    assert!(runtime_a.panic_reports().is_empty());
+    assert!(runtime_b.panic_reports().is_empty());
 }
 
 #[test]

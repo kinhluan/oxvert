@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::job::{LocalBody, SendBody};
 use crate::locals::LocalMap;
 use crate::runtime::RuntimeError;
-use crate::schedule::Shared;
+use crate::schedule::{self, Shared};
 use crate::tls;
 
 /// `!Send` handle for one context. Local access requires that this id is current.
@@ -65,12 +65,12 @@ impl Context {
         Ok(tls::with_locals(self.id, f))
     }
 
-    /// Runs `f` now when this context id is already current. Otherwise enqueues it.
+    /// Runs `f` now when this context is already current on this runtime. Otherwise enqueues it.
     pub fn execute<F>(&self, f: F) -> Result<(), RuntimeError>
     where
         F: FnOnce() + 'static,
     {
-        if tls::current() == Some(self.id) {
+        if schedule::on_runtime(&self.shared) && tls::current() == Some(self.id) {
             f();
             return Ok(());
         }
@@ -131,7 +131,7 @@ impl ContextSend {
     where
         F: FnOnce() + Send + 'static,
     {
-        if tls::current() == Some(self.id) {
+        if schedule::on_runtime(&self.shared) && tls::current() == Some(self.id) {
             f();
             return Ok(());
         }

@@ -207,7 +207,7 @@ impl Runtime {
     }
 
     pub fn create_context(&self) -> ContextSend {
-        let (id, reactor) = self.shared.assign_reactor(tls::reactor());
+        let (id, reactor) = self.shared.assign_reactor(caller_reactor(&self.shared));
         ContextSend::new(id, reactor, Arc::clone(&self.shared))
     }
 
@@ -264,12 +264,21 @@ pub struct SubmitHandle {
 
 impl SubmitHandle {
     pub fn create_context(&self) -> ContextSend {
-        let (id, reactor) = self.shared.assign_reactor(tls::reactor());
+        let (id, reactor) = self.shared.assign_reactor(caller_reactor(&self.shared));
         ContextSend::new(id, reactor, Arc::clone(&self.shared))
     }
 
     pub fn reactors_alive(&self) -> usize {
         self.shared.alive()
+    }
+}
+
+/// Reactor index of this runtime when the caller is already on one of its threads.
+fn caller_reactor(shared: &Arc<Shared>) -> Option<usize> {
+    if schedule::on_runtime(shared) {
+        tls::reactor()
+    } else {
+        None
     }
 }
 

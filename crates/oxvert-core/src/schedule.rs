@@ -26,6 +26,10 @@ pub(crate) fn session() -> Option<Arc<Shared>> {
     SESSION.with(|slot| slot.borrow().clone())
 }
 
+pub(crate) fn on_runtime(shared: &Arc<Shared>) -> bool {
+    session().is_some_and(|session| Arc::ptr_eq(&session, shared))
+}
+
 pub(crate) fn with_session<R>(f: impl FnOnce(&Arc<Shared>) -> R) -> Option<R> {
     session().as_ref().map(f)
 }
@@ -382,9 +386,10 @@ impl Shared {
             }
             let now = Instant::now();
             if now >= deadline_at {
-                // Leave the reactor parked. Join and Drop notify it. A notify here
-                // would let the thread exit before the caller can observe TimedOut.
                 state.grace = true;
+                drop(state);
+                // The owner has stopped waiting. The reactor continues the stop.
+                self.notify_all();
                 return Ok(ShutdownOutcome::TimedOut);
             }
             let (mut state, timed_out) = self.wait_timeout(state, deadline_at - now);
@@ -395,6 +400,8 @@ impl Shared {
             }
             if timed_out {
                 state.grace = true;
+                drop(state);
+                self.notify_all();
                 return Ok(ShutdownOutcome::TimedOut);
             }
         }
@@ -404,7 +411,6 @@ impl Shared {
         if self.on_reactor_thread() {
             return Err(RuntimeError::OnReactor);
         }
-        // A timed-out shutdown sets grace without waking a parked reactor.
         self.notify_all();
         self.wait_until_idle();
         self.join_handles();
