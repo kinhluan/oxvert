@@ -1,6 +1,6 @@
 # RFC-0001 — Design Principles
 
-- Status: Draft
+- Status: Proposed
 - Authors:
 - Created: 2026-12-10
 - Updated: 2026-12-10

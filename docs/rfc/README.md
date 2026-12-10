@@ -20,13 +20,13 @@ Candidate ADRs remain proposed until reviewed: adopt Tokio, dedicated reactor th
 
 | ID | Status | File |
 |---|---|---|
-| 0000 | Draft | [0000-rfc-process.md](0000-rfc-process.md) |
-| 0001 | Draft | [0001-design-principles.md](0001-design-principles.md) |
-| 0002 | Draft | [0002-vertx-compatibility-model.md](0002-vertx-compatibility-model.md) |
-| 0003 | Draft | [0003-architecture-module-boundaries.md](0003-architecture-module-boundaries.md) |
-| 0005 | Draft | [0005-compile-time-efficiency.md](0005-compile-time-efficiency.md) |
-| 0100 | Draft | [0100-multi-reactor-runtime.md](0100-multi-reactor-runtime.md) |
-| 0101 | Draft | [0101-context-execution-semantics.md](0101-context-execution-semantics.md) |
+| 0000 | Proposed | [0000-rfc-process.md](0000-rfc-process.md) |
+| 0001 | Proposed | [0001-design-principles.md](0001-design-principles.md) |
+| 0002 | Proposed | [0002-vertx-compatibility-model.md](0002-vertx-compatibility-model.md) |
+| 0003 | Proposed | [0003-architecture-module-boundaries.md](0003-architecture-module-boundaries.md) |
+| 0005 | Proposed | [0005-compile-time-efficiency.md](0005-compile-time-efficiency.md) |
+| 0100 | Proposed | [0100-multi-reactor-runtime.md](0100-multi-reactor-runtime.md) |
+| 0101 | Proposed | [0101-context-execution-semantics.md](0101-context-execution-semantics.md) |
 | 0600 | Draft | [0600-benchmark-methodology.md](0600-benchmark-methodology.md) |
 
 ## Initial batch and dependencies

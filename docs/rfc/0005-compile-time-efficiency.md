@@ -1,6 +1,6 @@
 # RFC-0005 — Compile-time Efficiency
 
-- Status: Draft
+- Status: Proposed
 - Authors:
 - Created: 2026-12-10
 - Updated: 2026-12-10
