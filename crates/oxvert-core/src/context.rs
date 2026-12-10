@@ -58,11 +58,13 @@ impl Context {
         Ok(Self::new(id, reactor, shared))
     }
 
+    /// Lends this context's locals. A nested call while the map is borrowed
+    /// returns [`RuntimeError::LocalsBusy`] instead of panicking.
     pub fn with_locals<R>(&self, f: impl FnOnce(&mut LocalMap) -> R) -> Result<R, RuntimeError> {
         if tls::current() != Some(self.id) {
             return Err(RuntimeError::WrongContext);
         }
-        Ok(tls::with_locals(self.id, f))
+        tls::with_locals(self.id, f).map_err(|_| RuntimeError::LocalsBusy)
     }
 
     /// Runs `f` now when this context is already current on this runtime. Otherwise enqueues it.

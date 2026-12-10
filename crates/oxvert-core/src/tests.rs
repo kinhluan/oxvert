@@ -710,6 +710,63 @@ fn inline_reentry_restores_current() {
 }
 
 #[test]
+fn nested_with_locals_returns_locals_busy() {
+    let runtime = auto(1, 4);
+    let seed = runtime.create_context();
+    let direct = Arc::new(AtomicBool::new(false));
+    let inline = Arc::new(AtomicBool::new(false));
+    let kept = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
+    seed.run_on_context({
+        let direct = Arc::clone(&direct);
+        let inline = Arc::clone(&inline);
+        let kept = Arc::clone(&kept);
+        let done = Arc::clone(&done);
+        move || {
+            let context = Context::create_on_reactor().unwrap();
+            let context_for_body = context.clone();
+            context
+                .run_on_context(move || {
+                    context_for_body
+                        .with_locals(|map| {
+                            map.insert(7u32);
+                            direct.store(
+                                context_for_body.with_locals(|_| ())
+                                    == Err(RuntimeError::LocalsBusy),
+                                Ordering::SeqCst,
+                            );
+                            let context_for_execute = context_for_body.clone();
+                            let inline_flag = Arc::clone(&inline);
+                            context_for_body
+                                .execute(move || {
+                                    inline_flag.store(
+                                        context_for_execute.with_locals(|_| ())
+                                            == Err(RuntimeError::LocalsBusy),
+                                        Ordering::SeqCst,
+                                    );
+                                })
+                                .unwrap();
+                            kept.store(map.get::<u32>().copied() == Some(7), Ordering::SeqCst);
+                        })
+                        .unwrap();
+                    let later = context_for_body
+                        .with_locals(|map| map.get::<u32>().copied())
+                        .unwrap();
+                    kept.fetch_and(later == Some(7), Ordering::SeqCst);
+                    done.store(true, Ordering::SeqCst);
+                })
+                .unwrap();
+        }
+    })
+    .unwrap();
+    drive_until(&runtime, || done.load(Ordering::SeqCst));
+    assert!(direct.load(Ordering::SeqCst));
+    assert!(inline.load(Ordering::SeqCst));
+    assert!(kept.load(Ordering::SeqCst));
+    assert!(runtime.panic_reports().is_empty());
+}
+
+#[test]
 fn send_handle_enqueues_to_its_context_id() {
     let runtime = auto(1, 8);
     let seed = runtime.create_context();

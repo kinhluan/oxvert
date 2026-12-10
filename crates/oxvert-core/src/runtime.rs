@@ -46,6 +46,8 @@ pub enum RuntimeError {
     OnReactor,
     WrongContext,
     NotOnReactor,
+    /// `with_locals` was called while this reactor already lent a local map.
+    LocalsBusy,
 }
 
 impl fmt::Display for RuntimeError {
@@ -56,6 +58,7 @@ impl fmt::Display for RuntimeError {
             Self::OnReactor => "shutdown or join was called on a reactor thread",
             Self::WrongContext => "context locals are not current",
             Self::NotOnReactor => "the call is not on this context's reactor thread",
+            Self::LocalsBusy => "context locals are already borrowed",
         };
         formatter.write_str(text)
     }
@@ -235,6 +238,7 @@ impl Runtime {
         self.shared.panic_reports()
     }
 
+    #[cfg(test)]
     pub fn last_restore(&self) -> Option<Option<u64>> {
         self.shared.last_restore()
     }

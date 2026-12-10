@@ -72,6 +72,7 @@ struct State {
     started: usize,
     thread_ids: Vec<Option<ThreadId>>,
     joins: Vec<std::thread::JoinHandle<()>>,
+    #[cfg(test)]
     last_restore: Option<Option<u64>>,
     panics: Vec<PanicReport>,
     #[cfg(test)]
@@ -125,6 +126,7 @@ impl Future for Unit {
             TaskBody::Future(future) => future.as_mut().poll(context),
         }));
         tls::replace_current(previous);
+        #[cfg(test)]
         unit.shared.record_restore(previous);
         match polled {
             Ok(Poll::Pending) => Poll::Pending,
@@ -181,6 +183,7 @@ impl Shared {
                 started: 0,
                 thread_ids: vec![None; reactor_count],
                 joins: Vec::new(),
+                #[cfg(test)]
                 last_restore: None,
                 panics: Vec::new(),
                 #[cfg(test)]
@@ -351,6 +354,7 @@ impl Shared {
         self.lock().panics.clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn last_restore(&self) -> Option<Option<u64>> {
         self.lock().last_restore
     }
@@ -568,6 +572,7 @@ impl Shared {
         let _ = task;
     }
 
+    #[cfg(test)]
     fn record_restore(&self, restored: Option<u64>) {
         self.lock().last_restore = Some(restored);
     }

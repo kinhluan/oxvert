@@ -38,11 +38,11 @@ pub(crate) fn epoch() -> u64 {
     UNIT_EPOCH.get()
 }
 
-pub(crate) fn with_locals<R>(id: u64, f: impl FnOnce(&mut LocalMap) -> R) -> R {
+pub(crate) fn with_locals<R>(id: u64, f: impl FnOnce(&mut LocalMap) -> R) -> Result<R, ()> {
     LOCALS.with(|locals| {
-        let mut locals = locals.borrow_mut();
+        let mut locals = locals.try_borrow_mut().map_err(|_| ())?;
         let map = locals.entry(id).or_default();
-        f(map)
+        Ok(f(map))
     })
 }
 
