@@ -117,15 +117,20 @@ impl Unit {
 impl Drop for Unit {
     fn drop(&mut self) {
         // The body destructor is still inside this unit. Drop it before the
-        // unit count can reach zero and remove the context locals.
-        let previous = tls::replace_current(Some(self.context_id));
-        drop(std::mem::replace(&mut self.body, TaskBody::Callback(None)));
-        tls::replace_current(previous);
-        self.release();
-        if self.tracked {
-            self.tracked = false;
-            self.shared.note_unit_ended(self.context_id, self.reactor);
-        }
+        // unit count can reach zero and remove the context locals. `finish`
+        // runs on the way out, including when that destructor panics.
+        let body = std::mem::replace(&mut self.body, TaskBody::Callback(None));
+        let finish = FinishUnit {
+            shared: Arc::clone(&self.shared),
+            context_id: self.context_id,
+            reactor: self.reactor,
+            release_permit: self.permit,
+            tracked: self.tracked,
+        };
+        self.permit = false;
+        self.tracked = false;
+        let _ = run_in_context(&self.shared, self.context_id, || drop(body));
+        drop(finish);
     }
 }
 
@@ -135,34 +140,88 @@ impl Future for Unit {
     fn poll(self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<()> {
         let unit = self.get_mut();
         unit.shared.record_poll(unit.task_id);
-        let previous = tls::replace_current(Some(unit.context_id));
-        let _epoch = tls::bump_epoch();
-        let polled = panic::catch_unwind(AssertUnwindSafe(|| match &mut unit.body {
-            TaskBody::Callback(slot) => {
-                if let Some(callback) = slot.take() {
-                    callback();
+        let shared = Arc::clone(&unit.shared);
+        let context_id = unit.context_id;
+        let polled = run_in_context(&shared, context_id, || {
+            let _epoch = tls::bump_epoch();
+            match &mut unit.body {
+                TaskBody::Callback(slot) => {
+                    if let Some(callback) = slot.take() {
+                        callback();
+                    }
+                    Poll::Ready(())
                 }
-                Poll::Ready(())
+                TaskBody::Future(future) => future.as_mut().poll(context),
             }
-            TaskBody::Future(future) => future.as_mut().poll(context),
-        }));
-        tls::replace_current(previous);
-        #[cfg(test)]
-        unit.shared.record_restore(previous);
+        });
         match polled {
             Ok(Poll::Pending) => Poll::Pending,
-            Ok(Poll::Ready(())) => {
-                unit.release();
-                Poll::Ready(())
-            }
-            Err(payload) => {
-                unit.shared
-                    .report_panic(unit.context_id, panic_message(&payload));
+            Ok(Poll::Ready(())) | Err(_) => {
                 unit.release();
                 Poll::Ready(())
             }
         }
     }
+}
+
+/// Restores the previous current context when user code returns or panics.
+struct RestoreCurrent(Option<u64>);
+
+impl Drop for RestoreCurrent {
+    fn drop(&mut self) {
+        tls::replace_current(self.0);
+    }
+}
+
+/// Returns the permit and ends the unit even when the body destructor panics.
+struct FinishUnit {
+    shared: Arc<Shared>,
+    context_id: u64,
+    reactor: usize,
+    release_permit: bool,
+    tracked: bool,
+}
+
+impl Drop for FinishUnit {
+    fn drop(&mut self) {
+        if self.release_permit {
+            self.shared.release_permit(self.reactor);
+        }
+        if self.tracked {
+            self.shared.note_unit_ended(self.context_id, self.reactor);
+        }
+    }
+}
+
+struct EndQueued<'a> {
+    shared: &'a Shared,
+    reactor: usize,
+    contexts: Vec<u64>,
+}
+
+impl Drop for EndQueued<'_> {
+    fn drop(&mut self) {
+        for context in self.contexts.drain(..) {
+            self.shared.note_unit_ended(context, self.reactor);
+        }
+    }
+}
+
+fn run_in_context<T>(
+    shared: &Shared,
+    context_id: u64,
+    body: impl FnOnce() -> T,
+) -> Result<T, Box<dyn std::any::Any + Send>> {
+    let previous = tls::replace_current(Some(context_id));
+    let restore = RestoreCurrent(previous);
+    let result = panic::catch_unwind(AssertUnwindSafe(body));
+    if let Err(payload) = &result {
+        shared.report_panic(context_id, panic_message(payload));
+    }
+    #[cfg(test)]
+    shared.record_restore(restore.0);
+    drop(restore);
+    result
 }
 
 pub(crate) struct Shared {
@@ -595,15 +654,20 @@ impl Shared {
             slot.permits = slot.permits.saturating_sub(dropped);
             jobs
         };
-        let contexts: Vec<u64> = local_jobs
-            .iter()
-            .map(|job| job.context_id)
-            .chain(send_jobs.iter().map(|job| job.context_id))
-            .collect();
-        drop(local_jobs);
-        drop(send_jobs);
-        for context in contexts {
-            self.note_unit_ended(context, reactor);
+        let mut ended = EndQueued {
+            shared: self,
+            reactor,
+            contexts: Vec::new(),
+        };
+        for job in local_jobs {
+            ended.contexts.push(job.context_id);
+            let context_id = job.context_id;
+            let _ = run_in_context(self, context_id, || drop(job));
+        }
+        for job in send_jobs {
+            ended.contexts.push(job.context_id);
+            let context_id = job.context_id;
+            let _ = run_in_context(self, context_id, || drop(job));
         }
     }
 
@@ -724,6 +788,7 @@ impl Shared {
         }
         if !retry.is_empty() {
             self.slot(reactor).clears.extend(retry);
+            self.notify[reactor].notify_one();
         }
     }
 

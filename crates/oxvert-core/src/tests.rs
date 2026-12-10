@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::context::{Context, current_context_id, unit_epoch};
 use crate::runtime::{Builder, Runtime, RuntimeError, ShutdownOutcome};
-use crate::schedule::{SchedEvent, SchedKind};
+use crate::schedule::{SchedEvent, SchedKind, Shared};
 use crate::{join_from_current_thread, shutdown_from_current_thread};
 
 fn auto(reactors: usize, capacity: usize) -> Runtime {
@@ -1314,6 +1314,258 @@ fn pending_drop_on_shutdown_sees_locals() {
     drop(runtime);
     assert!(saw.load(Ordering::SeqCst));
     assert_eq!(*log.lock().unwrap(), ["future", "locals"]);
+}
+
+struct PanicOnDrop {
+    context: Context,
+    log: Arc<Mutex<Vec<&'static str>>>,
+    armed: bool,
+}
+
+impl Drop for PanicOnDrop {
+    fn drop(&mut self) {
+        self.log.lock().unwrap().push("future");
+        panic!("drop-panic");
+    }
+}
+
+impl Future for PanicOnDrop {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _context: &mut TaskContext<'_>) -> Poll<()> {
+        let probe = self.get_mut();
+        if !probe.armed {
+            let log = Arc::clone(&probe.log);
+            probe
+                .context
+                .with_locals(|map| {
+                    map.insert(7u32);
+                    map.insert(LogDrop {
+                        log,
+                        label: "locals",
+                    });
+                })
+                .unwrap();
+            probe.armed = true;
+        }
+        Poll::Ready(())
+    }
+}
+
+#[test]
+fn drop_panic_still_ends_unit() {
+    let runtime = auto(1, 4);
+    let seed = runtime.create_context();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let send = Arc::new(Mutex::new(None));
+    let context_id = Arc::new(Mutex::new(None));
+    seed.run_on_context({
+        let log = Arc::clone(&log);
+        let send = Arc::clone(&send);
+        let context_id = Arc::clone(&context_id);
+        move || {
+            let context = Context::create_on_reactor().unwrap();
+            *context_id.lock().unwrap() = Some(context.id());
+            *send.lock().unwrap() = Some(context.send());
+            let probe = context.clone();
+            context
+                .spawn_local(PanicOnDrop {
+                    context: probe,
+                    log,
+                    armed: false,
+                })
+                .unwrap();
+        }
+    })
+    .unwrap();
+    drive_until(&runtime, || {
+        !runtime.panic_reports().is_empty() && runtime.ended_units() >= 2
+    });
+    let context_id = context_id.lock().unwrap().unwrap();
+    let reports = runtime.panic_reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].context_id, context_id);
+    assert!(reports[0].message.contains("drop-panic"));
+    assert_eq!(*log.lock().unwrap(), ["future"]);
+    assert_eq!(runtime.permits_in_use(), 0);
+    send.lock().unwrap().take().unwrap().close().unwrap();
+    drive_until(&runtime, || log.lock().unwrap().len() == 2);
+    assert_eq!(*log.lock().unwrap(), ["future", "locals"]);
+    assert!(runtime.panic_reports().len() == 1);
+}
+
+#[test]
+fn pending_drop_panic_returns_permit() {
+    let runtime = auto(1, 4);
+    let context = runtime.create_context();
+    let started = Arc::new(AtomicBool::new(false));
+    context
+        .spawn(PendingHold {
+            started: Arc::clone(&started),
+        })
+        .unwrap();
+    drive_until(&runtime, || started.load(Ordering::SeqCst));
+    assert_eq!(runtime.permits_in_use(), 1);
+    assert_eq!(
+        runtime.shutdown(Duration::from_millis(50)).unwrap(),
+        ShutdownOutcome::TimedOut
+    );
+    drive_until(&runtime, || {
+        runtime.permits_in_use() == 0 && !runtime.panic_reports().is_empty()
+    });
+    assert_eq!(runtime.permits_in_use(), 0);
+    assert!(
+        runtime.panic_reports()[0]
+            .message
+            .contains("pending-drop-panic")
+    );
+}
+
+struct PendingHold {
+    started: Arc<AtomicBool>,
+}
+
+impl Drop for PendingHold {
+    fn drop(&mut self) {
+        panic!("pending-drop-panic");
+    }
+}
+
+impl Future for PendingHold {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _context: &mut TaskContext<'_>) -> Poll<()> {
+        self.get_mut().started.store(true, Ordering::SeqCst);
+        Poll::Pending
+    }
+}
+
+struct UnspawnedProbe {
+    shared: Arc<Shared>,
+    id: u64,
+    other_id: u64,
+    reactor: usize,
+    saw: Arc<AtomicBool>,
+}
+
+impl Drop for UnspawnedProbe {
+    fn drop(&mut self) {
+        let own = Context::new(self.id, self.reactor, Arc::clone(&self.shared))
+            .with_locals(|map| map.get::<u32>().copied())
+            .ok()
+            .flatten();
+        let foreign = Context::new(self.other_id, self.reactor, Arc::clone(&self.shared))
+            .with_locals(|map| map.get::<u32>().copied());
+        self.saw.store(
+            own == Some(7) && matches!(foreign, Err(RuntimeError::WrongContext)),
+            Ordering::SeqCst,
+        );
+    }
+}
+
+impl Future for UnspawnedProbe {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _context: &mut TaskContext<'_>) -> Poll<()> {
+        Poll::Pending
+    }
+}
+
+struct HoldForUnspawned {
+    context: Context,
+    other_id: u64,
+    release: Arc<AtomicBool>,
+    started: Arc<AtomicBool>,
+    saw: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl Future for HoldForUnspawned {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _context: &mut TaskContext<'_>) -> Poll<()> {
+        let hold = self.get_mut();
+        if !hold.armed {
+            hold.context.with_locals(|map| map.insert(7u32)).unwrap();
+            let shared = crate::schedule::session().unwrap();
+            hold.context
+                .send()
+                .spawn(UnspawnedProbe {
+                    shared,
+                    id: hold.context.id(),
+                    other_id: hold.other_id,
+                    reactor: hold.context.reactor_id(),
+                    saw: Arc::clone(&hold.saw),
+                })
+                .unwrap();
+            hold.armed = true;
+            hold.started.store(true, Ordering::SeqCst);
+        }
+        while !hold.release.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        Poll::Pending
+    }
+}
+
+#[test]
+fn unspawned_drop_observes_locals() {
+    let runtime = auto(1, 4);
+    let seed = runtime.create_context();
+    let other_ready = Arc::new(AtomicBool::new(false));
+    let other_id = Arc::new(Mutex::new(0));
+    seed.run_on_context({
+        let other_ready = Arc::clone(&other_ready);
+        let other_id = Arc::clone(&other_id);
+        move || {
+            let other = Context::create_on_reactor().unwrap();
+            *other_id.lock().unwrap() = other.id();
+            let marker = other.clone();
+            other
+                .execute(move || {
+                    marker.with_locals(|map| map.insert(9u32)).unwrap();
+                    other_ready.store(true, Ordering::SeqCst);
+                })
+                .unwrap();
+        }
+    })
+    .unwrap();
+    drive_until(&runtime, || other_ready.load(Ordering::SeqCst));
+
+    let release = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicBool::new(false));
+    let saw = Arc::new(AtomicBool::new(false));
+    let other = other_id.lock().unwrap().to_owned();
+    seed.run_on_context({
+        let release = Arc::clone(&release);
+        let started = Arc::clone(&started);
+        let saw = Arc::clone(&saw);
+        move || {
+            let context = Context::create_on_reactor().unwrap();
+            let hold = context.clone();
+            context
+                .spawn_local(HoldForUnspawned {
+                    context: hold,
+                    other_id: other,
+                    release,
+                    started,
+                    saw,
+                    armed: false,
+                })
+                .unwrap();
+        }
+    })
+    .unwrap();
+    drive_until(&runtime, || started.load(Ordering::SeqCst));
+    assert!(!saw.load(Ordering::SeqCst));
+    assert_eq!(
+        runtime.shutdown(Duration::from_millis(100)).unwrap(),
+        ShutdownOutcome::TimedOut
+    );
+    release.store(true, Ordering::SeqCst);
+    drive_until(&runtime, || saw.load(Ordering::SeqCst));
+    assert!(saw.load(Ordering::SeqCst));
+    assert!(runtime.panic_reports().is_empty());
 }
 
 #[test]

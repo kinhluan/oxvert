@@ -89,7 +89,9 @@ impl Context {
     /// remove its locals. After `close`, a new submission for this id returns
     /// [`RuntimeError::Closed`]. Locals stay until every admitted callback and
     /// task of this id has finished, panicked, or been dropped. The body is
-    /// dropped first, so its destructor still observes those locals. The reactor
+    /// dropped first, including a job admitted and not yet spawned, so its
+    /// destructor still observes those locals. A panic in that destructor is
+    /// reported and the unit still ends. The reactor
     /// then drops that map. An inline [`Context::execute`] is part of the
     /// caller's unit. A second `close` returns `Ok(())`.
     pub fn close(&self) -> Result<(), RuntimeError> {
