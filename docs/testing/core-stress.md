@@ -1,5 +1,10 @@
 # Core concurrency stress
 
+For exhaustive interleaving checks of the context lifecycle atomic, see
+[lifecycle-loom.md](lifecycle-loom.md). The stress suite exercises runtime
+behavior under concurrent submissions; Loom checks the close/admission atomic
+protocol directly.
+
 This runner tests the runtime contracts through `oxvert`, not internal scheduler hooks. It is not a throughput benchmark or an exhaustive race proof. Seeded input choices are repeatable; OS/Tokio interleavings are not deterministic, so repeat a failing seed when diagnosing it.
 
 ## Local and PR runs

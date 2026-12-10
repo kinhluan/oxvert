@@ -82,6 +82,8 @@ The next engineering step is stress validation, then a reproducible M0 baseline 
 
 Project license: [Apache-2.0](../LICENSE), approved by the project owner. Third-party code retains its own obligations.
 
-## Lifecycle correction under review
+## Lifecycle correction
 
-The atomic lifecycle word, runtime-owned report queue, orphan-local cleanup, local destructor context and StoppedWithFailures outcome are working-tree corrections after `f189960`. They change behavior/API and require a new RFC review record on a committed revision; existing acceptance rows do not cover these edits. The close/admit regression test races both operations for 128 iterations, checking that close observes every successful admission before cleanup. This is not exhaustive memory-model verification or a Loom proof.
+The atomic lifecycle word, runtime-owned report queue, orphan-local cleanup, local destructor context and StoppedWithFailures outcome landed in `0ca2738`. The maintainer approval of the matching RFC-0100 and RFC-0101 text is recorded in `44ef9fa`.
+
+The lifecycle word lives in `lifecycle.rs`. Loom model-checks it in CI: close racing one admission, and two closes racing the last unit. Each scenario asserts that exactly one side selects cleanup and that no unit begins after close. See [lifecycle-loom.md](testing/lifecycle-loom.md). This covers the atomic protocol only, not the whole runtime, Tokio scheduling, or local cleanup code.

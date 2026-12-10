@@ -28,6 +28,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Model-check context lifecycle atomics
+        run: ./scripts/test-lifecycle-loom.sh
       - run: ./scripts/check-crate-boundaries.sh
       - name: Install Bazelisk
         run: |
