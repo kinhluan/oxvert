@@ -1,0 +1,299 @@
+use std::fmt;
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use tokio::runtime::Builder as TokioBuilder;
+use tokio::task::LocalSet;
+
+use crate::context::ContextSend;
+#[cfg(test)]
+use crate::schedule::SchedEvent;
+use crate::schedule::{self, Shared};
+use crate::tls;
+
+/// Failure while starting reactor threads. Any thread that already started has exited.
+#[derive(Debug)]
+pub struct StartError {
+    pub started: usize,
+    pub live: usize,
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "reactor startup failed after {} thread(s) started; {} still live",
+            self.started, self.live
+        )
+    }
+}
+
+impl std::error::Error for StartError {}
+
+/// A panic caught at an outermost poll or callback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanicReport {
+    pub context_id: u64,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeError {
+    AdmissionFull,
+    Rejected,
+    OnReactor,
+    WrongContext,
+    NotOnReactor,
+}
+
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Self::AdmissionFull => "admission is full",
+            Self::Rejected => "submission rejected because stop was requested",
+            Self::OnReactor => "shutdown or join was called on a reactor thread",
+            Self::WrongContext => "context locals are not current",
+            Self::NotOnReactor => "the call is not on this context's reactor thread",
+        };
+        formatter.write_str(text)
+    }
+}
+
+impl std::error::Error for RuntimeError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShutdownOutcome {
+    Stopped,
+    TimedOut,
+}
+
+/// Builds a runtime. Reactor count, capacity, and the shutdown deadline stay caller-supplied.
+#[derive(Debug, Clone)]
+pub struct Builder {
+    reactors: usize,
+    capacity: usize,
+    #[cfg(test)]
+    fail_reactor: Option<usize>,
+    #[cfg(test)]
+    manual: bool,
+}
+
+impl Default for Builder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Builder {
+    pub fn new() -> Self {
+        Self {
+            reactors: 1,
+            capacity: 32,
+            #[cfg(test)]
+            fail_reactor: None,
+            #[cfg(test)]
+            manual: false,
+        }
+    }
+
+    pub fn reactors(mut self, reactors: usize) -> Self {
+        self.reactors = reactors;
+        self
+    }
+
+    pub fn capacity(mut self, capacity: usize) -> Self {
+        self.capacity = capacity;
+        self
+    }
+
+    #[cfg(test)]
+    pub fn fail_reactor(mut self, index: usize) -> Self {
+        self.fail_reactor = Some(index);
+        self
+    }
+
+    #[cfg(test)]
+    pub fn manual(mut self, manual: bool) -> Self {
+        self.manual = manual;
+        self
+    }
+
+    pub fn build(self) -> Result<Runtime, StartError> {
+        if self.reactors == 0 {
+            return Err(StartError {
+                started: 0,
+                live: 0,
+            });
+        }
+        #[cfg(test)]
+        let fail_at = self.fail_reactor;
+        #[cfg(not(test))]
+        let fail_at = None;
+        #[cfg(test)]
+        let manual = self.manual;
+        #[cfg(not(test))]
+        let manual = false;
+        let shared = Shared::new(self.reactors, self.capacity, manual, fail_at);
+        let mut joins = Vec::with_capacity(self.reactors);
+        for index in 0..self.reactors {
+            let thread_shared = Arc::clone(&shared);
+            match thread::Builder::new()
+                .name(format!("oxvert-{index}"))
+                .spawn(move || reactor_main(thread_shared, index))
+            {
+                Ok(handle) => joins.push(handle),
+                Err(_) => {
+                    fail_partial(&shared, joins);
+                    return Err(startup_error(&shared));
+                }
+            }
+        }
+        shared.store_joins(joins);
+        if shared.wait_startup().is_err() {
+            return Err(startup_error(&shared));
+        }
+        Ok(Runtime {
+            shared,
+            _not_send: PhantomData,
+        })
+    }
+}
+
+fn fail_partial(shared: &Arc<Shared>, joins: Vec<JoinHandle<()>>) {
+    shared.request_immediate_stop();
+    shared.store_joins(joins);
+    shared.join_handles();
+}
+
+fn startup_error(shared: &Shared) -> StartError {
+    StartError {
+        started: shared.started(),
+        live: shared.alive(),
+    }
+}
+
+fn reactor_main(shared: Arc<Shared>, index: usize) {
+    struct Leave(Arc<Shared>);
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            tls::set_reactor(None);
+            schedule::set_session(None);
+            self.0.thread_left();
+        }
+    }
+
+    let _leave = Leave(Arc::clone(&shared));
+    shared.thread_entered(index, thread::current().id());
+    tls::set_reactor(Some(index));
+    schedule::set_session(Some(Arc::clone(&shared)));
+    if shared.fail_at() == Some(index) || shared.stop_requested() {
+        shared.report_startup(true);
+        return;
+    }
+    let tokio = match TokioBuilder::new_current_thread().build() {
+        Ok(runtime) => runtime,
+        Err(_) => {
+            shared.report_startup(true);
+            return;
+        }
+    };
+    shared.report_startup(false);
+    let local = LocalSet::new();
+    let shared_loop = Arc::clone(&shared);
+    tokio.block_on(local.run_until(async move {
+        shared_loop.run_loop(index).await;
+    }));
+}
+
+/// Owner of the runtime. It is `!Send` and stays on the creating thread.
+pub struct Runtime {
+    shared: Arc<Shared>,
+    _not_send: PhantomData<*const ()>,
+}
+
+impl Runtime {
+    pub fn submit_handle(&self) -> SubmitHandle {
+        SubmitHandle {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    pub fn create_context(&self) -> ContextSend {
+        let (id, reactor) = self.shared.assign_reactor(tls::reactor());
+        ContextSend::new(id, reactor, Arc::clone(&self.shared))
+    }
+
+    pub fn shutdown(&self, deadline: Duration) -> Result<ShutdownOutcome, RuntimeError> {
+        self.shared.shutdown(deadline)
+    }
+
+    pub fn join(&self) -> Result<ShutdownOutcome, RuntimeError> {
+        self.shared.join()
+    }
+
+    pub fn reactors_alive(&self) -> usize {
+        self.shared.alive()
+    }
+
+    pub fn permits_in_use(&self) -> usize {
+        self.shared.permits()
+    }
+
+    pub fn reactor_thread_id(&self, reactor: usize) -> Option<thread::ThreadId> {
+        self.shared.reactor_thread(reactor)
+    }
+
+    pub fn panic_reports(&self) -> Vec<PanicReport> {
+        self.shared.panic_reports()
+    }
+
+    pub fn last_restore(&self) -> Option<Option<u64>> {
+        self.shared.last_restore()
+    }
+
+    #[cfg(test)]
+    pub fn drive_turn(&self) {
+        self.shared.drive_turn();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn events(&self) -> Vec<SchedEvent> {
+        self.shared.events()
+    }
+
+    #[cfg(test)]
+    pub fn threads_started(&self) -> usize {
+        self.shared.started()
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.shared.drop_owner();
+    }
+}
+
+/// `Send` handle that can submit work. Dropping it does not shut the runtime down.
+#[derive(Clone)]
+pub struct SubmitHandle {
+    shared: Arc<Shared>,
+}
+
+impl SubmitHandle {
+    pub fn create_context(&self) -> ContextSend {
+        let (id, reactor) = self.shared.assign_reactor(tls::reactor());
+        ContextSend::new(id, reactor, Arc::clone(&self.shared))
+    }
+
+    pub fn reactors_alive(&self) -> usize {
+        self.shared.alive()
+    }
+}
+
+impl fmt::Debug for SubmitHandle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SubmitHandle")
+    }
+}

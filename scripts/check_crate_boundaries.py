@@ -21,6 +21,7 @@ FORBIDDEN_PREFIXES = (
 )
 NORMAL_KINDS = {None, "normal"}
 REQUIRED_MEMBERS = ("oxvert-core", "oxvert-eventbus", "oxvert")
+ALLOWED_TOKIO_FEATURES = {"rt", "sync"}
 
 
 def tokio_allowed_by_status(text):
@@ -93,7 +94,7 @@ def _reachable(root_id, nodes, by_id):
         for dep in node.get("deps") or []:
             if _kind_entries(dep):
                 stack.append(dep.get("pkg"))
-    return names, missing
+    return names, missing, seen
 
 
 def _normal_dep_names(member_id, nodes, by_id):
@@ -149,7 +150,7 @@ def violations(metadata, *, tokio_allowed):
         if package.get("id") not in nodes:
             found.append("resolve graph does not contain %s" % package.get("id"))
             return set()
-        names, missing = _reachable(package.get("id"), nodes, by_id)
+        names, missing, _seen = _reachable(package.get("id"), nodes, by_id)
         found.extend(_missing_package_messages(missing))
         return names
 
@@ -163,8 +164,33 @@ def violations(metadata, *, tokio_allowed):
         for package in members:
             if "tokio" in walk(package):
                 found.append("%s must not depend on tokio" % package.get("name"))
+    else:
+        found.extend(_tokio_feature_violations(members, nodes, by_id))
 
     return sorted(set(found))
+
+
+def _tokio_feature_violations(members, nodes, by_id):
+    found = []
+    seen = set()
+    for package in members:
+        if package.get("id") not in nodes:
+            continue
+        _names, _missing, reached = _reachable(package.get("id"), nodes, by_id)
+        for pkg_id in reached:
+            if pkg_id in seen:
+                continue
+            reached_package = by_id.get(pkg_id)
+            if reached_package is None or reached_package.get("name") != "tokio":
+                continue
+            seen.add(pkg_id)
+            node = nodes.get(pkg_id) or {}
+            extra = sorted(set(node.get("features") or []) - ALLOWED_TOKIO_FEATURES)
+            if extra:
+                found.append(
+                    "tokio features must be a subset of rt and sync: %s" % ", ".join(extra)
+                )
+    return found
 
 
 def main(argv):

@@ -1,6 +1,6 @@
 # OxVert documentation
 
-**Status:** RFC-0000, RFC-0001, RFC-0002, RFC-0003, RFC-0005, RFC-0100, and RFC-0101 are Accepted. RFC-0600 stays Draft. No runtime is implemented.
+**Status:** RFC-0000, RFC-0001, RFC-0002, RFC-0003, RFC-0005, RFC-0100, and RFC-0101 are Accepted. RFC-0600 stays Draft. Reactor and context are implemented in `oxvert-core`. Those RFC status lines stay Accepted.
 
 Read in this order when the pages overlap. The rule under each row says which file wins.
 

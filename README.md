@@ -1,6 +1,6 @@
 # OxVert
 
-**Status:** Draft / pre-implementation. No reactor, context, verticle, or event bus is implemented.
+**Status:** Foundation RFCs accepted. Reactor and context run in `oxvert-core`. Verticle, deployment, and the event bus are not implemented.
 
 OxVert is a Rust-native reactive application toolkit inspired by Eclipse Vert.x. It is an independent project, not an official Eclipse Vert.x port.
 
@@ -17,7 +17,7 @@ OxVert also takes inspiration from Quarkus: fast startup, a small runtime footpr
 
 ## Not implemented yet
 
-Reactor, runtime behavior, context, verticle, deployment, and the event bus. The workspace exists so the crate graph can be checked. See the [M0 gate](docs/roadmap.md#m0-gate).
+Verticle, deployment, and the event bus. Reactor and context behavior is in `oxvert-core`. RFC-0100 and RFC-0101 stay Accepted. See the [M0 gate](docs/roadmap.md#m0-gate).
 
 ## License
 

@@ -109,6 +109,17 @@ def with_resolve(graph):
     return resolved
 
 
+def _set_features(graph, name, features):
+    by_id = {pkg["id"]: pkg for pkg in graph["packages"]}
+    matched = False
+    for node in graph["resolve"]["nodes"]:
+        if by_id[node["id"]]["name"] == name:
+            node["features"] = list(features)
+            matched = True
+    if not matched:
+        raise AssertionError("no resolve node named %s" % name)
+
+
 def good_graph(core_deps=None, bus_deps=None, facade_deps=None, description="", extra=()):
     core = package("oxvert-core", core_deps, description=description)
     bus = package("oxvert-eventbus", bus_deps if bus_deps is not None else [edge("oxvert-core")])
@@ -211,6 +222,31 @@ class BoundaryCheck(unittest.TestCase):
     def test_tokio_in_core_passes_only_when_allowed(self):
         graph = good_graph(core_deps=[edge("tokio")])
         self.assertEqual(violations(graph, tokio_allowed=True), [])
+
+    def test_tokio_rt_and_sync_pass_when_allowed(self):
+        graph = good_graph(core_deps=[edge("tokio")])
+        _set_features(graph, "tokio", ["sync", "rt"])
+        self.assertEqual(violations(graph, tokio_allowed=True), [])
+
+    def test_tokio_full_macros_and_net_fail_when_allowed(self):
+        graph = good_graph(core_deps=[edge("tokio")])
+        _set_features(graph, "tokio", ["rt", "sync", "full", "macros", "net"])
+        self.assertEqual(
+            violations(graph, tokio_allowed=True),
+            ["tokio features must be a subset of rt and sync: full, macros, net"],
+        )
+
+    def test_tokio_features_are_not_checked_while_disallowed(self):
+        graph = good_graph(core_deps=[edge("tokio")])
+        _set_features(graph, "tokio", ["full", "macros", "net"])
+        self.assertEqual(
+            violations(graph, tokio_allowed=False),
+            [
+                "oxvert must not depend on tokio",
+                "oxvert-core must not depend on tokio",
+                "oxvert-eventbus must not depend on tokio",
+            ],
+        )
 
     def test_eventbus_requires_a_normal_core_dependency(self):
         graph = good_graph(bus_deps=[edge("oxvert-core", kind="dev")])

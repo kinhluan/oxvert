@@ -1,0 +1,169 @@
+use std::future::Future;
+use std::marker::PhantomData;
+use std::sync::Arc;
+
+use crate::job::{LocalBody, SendBody};
+use crate::locals::LocalMap;
+use crate::runtime::RuntimeError;
+use crate::schedule::Shared;
+use crate::tls;
+
+/// `!Send` handle for one context. Local access requires that this id is current.
+pub struct Context {
+    id: u64,
+    reactor: usize,
+    shared: Arc<Shared>,
+    _not_send: PhantomData<*const ()>,
+}
+
+/// `Send` handle that enqueues work for one context id.
+#[derive(Clone)]
+pub struct ContextSend {
+    id: u64,
+    reactor: usize,
+    shared: Arc<Shared>,
+}
+
+impl Context {
+    pub(crate) fn new(id: u64, reactor: usize, shared: Arc<Shared>) -> Self {
+        Self {
+            id,
+            reactor,
+            shared,
+            _not_send: PhantomData,
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn reactor_id(&self) -> usize {
+        self.reactor
+    }
+
+    pub fn send(&self) -> ContextSend {
+        ContextSend {
+            id: self.id,
+            reactor: self.reactor,
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// Creates a context bound to the reactor that is running the caller.
+    pub fn create_on_reactor() -> Result<Self, RuntimeError> {
+        let shared = crate::schedule::session().ok_or(RuntimeError::NotOnReactor)?;
+        let reactor = tls::reactor().ok_or(RuntimeError::NotOnReactor)?;
+        let (id, reactor) = shared.assign_reactor(Some(reactor));
+        Ok(Self::new(id, reactor, shared))
+    }
+
+    pub fn with_locals<R>(&self, f: impl FnOnce(&mut LocalMap) -> R) -> Result<R, RuntimeError> {
+        if tls::current() != Some(self.id) {
+            return Err(RuntimeError::WrongContext);
+        }
+        Ok(tls::with_locals(self.id, f))
+    }
+
+    /// Runs `f` now when this context id is already current. Otherwise enqueues it.
+    pub fn execute<F>(&self, f: F) -> Result<(), RuntimeError>
+    where
+        F: FnOnce() + 'static,
+    {
+        if tls::current() == Some(self.id) {
+            f();
+            return Ok(());
+        }
+        self.shared
+            .enqueue_local(self.reactor, self.id, LocalBody::Callback(Box::new(f)))
+    }
+
+    /// Always enqueues. The callback is not part of the caller's unit.
+    pub fn run_on_context<F>(&self, f: F) -> Result<(), RuntimeError>
+    where
+        F: FnOnce() + 'static,
+    {
+        self.shared
+            .enqueue_local(self.reactor, self.id, LocalBody::Callback(Box::new(f)))
+    }
+
+    pub fn spawn_local<F>(&self, future: F) -> Result<(), RuntimeError>
+    where
+        F: Future<Output = ()> + 'static,
+    {
+        if tls::reactor() != Some(self.reactor) {
+            return Err(RuntimeError::NotOnReactor);
+        }
+        self.shared
+            .enqueue_local(self.reactor, self.id, LocalBody::Future(Box::pin(future)))
+    }
+}
+
+impl Clone for Context {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id,
+            reactor: self.reactor,
+            shared: Arc::clone(&self.shared),
+            _not_send: PhantomData,
+        }
+    }
+}
+
+impl ContextSend {
+    pub(crate) fn new(id: u64, reactor: usize, shared: Arc<Shared>) -> Self {
+        Self {
+            id,
+            reactor,
+            shared,
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn reactor_id(&self) -> usize {
+        self.reactor
+    }
+
+    pub fn execute<F>(&self, f: F) -> Result<(), RuntimeError>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        if tls::current() == Some(self.id) {
+            f();
+            return Ok(());
+        }
+        self.shared
+            .enqueue_send(self.reactor, self.id, SendBody::Callback(Box::new(f)))
+    }
+
+    pub fn run_on_context<F>(&self, f: F) -> Result<(), RuntimeError>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.shared
+            .enqueue_send(self.reactor, self.id, SendBody::Callback(Box::new(f)))
+    }
+
+    pub fn spawn<F>(&self, future: F) -> Result<(), RuntimeError>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.shared
+            .enqueue_send(self.reactor, self.id, SendBody::Future(Box::pin(future)))
+    }
+}
+
+pub fn current_context_id() -> Option<u64> {
+    tls::current()
+}
+
+pub fn current_reactor_id() -> Option<usize> {
+    tls::reactor()
+}
+
+pub fn unit_epoch() -> u64 {
+    tls::epoch()
+}

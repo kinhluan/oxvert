@@ -1,6 +1,6 @@
 # OxVert Roadmap
 
-**Status:** Foundation RFCs accepted / pre-implementation
+**Status:** Foundation RFCs accepted. Reactor and context are in `oxvert-core`.
 
 Derived from [oxvert-concept.md](oxvert-concept.md) sections 6, 7, 8, and 10. Version labels are indicative. The week sequence is a planning estimate, not a commitment.
 
@@ -98,4 +98,4 @@ The next plan is `M0 reactor and context`. A reviewer has accepted these contrac
 - shutdown that rejects new work. The owner lives on the creating thread. A task holds a submit handle and cannot shutdown, join, or drop the owner. A timeout means the owner stopped waiting. The runtime still owns the reactor thread until that thread drops remaining work and exits. Dropping the owner requests that stop, then joins from the creating thread, including when shutdown was never called and a submit handle is still alive. It does not detach the thread. A poll or task `Drop` that does not return is not reported as stopped
 - panic behavior: when unwind is enabled, the panicked task is retired, its permit returns, and the current context is restored. Abort ends the process
 
-That plan adds Tokio with the features RFC-0100 names explicitly, and it adds tests for the M0 checklist in concept section 7. This startup plan does not implement that code.
+That plan adds Tokio with the features RFC-0100 names explicitly, and it adds tests for the M0 checklist in concept section 7. That code is now in `oxvert-core`. The RFC status lines stay Accepted. RFC-0600 stays Draft, and no measurement has been taken.
