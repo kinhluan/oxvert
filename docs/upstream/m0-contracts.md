@@ -8,7 +8,13 @@ Evidence from commit `52484be1a68f5edf858809e093ef98453af434e5` (tag `5.2.4`). P
 
 `ContextImpl` stores its `EventLoopExecutor` in a `final` field set by the constructor (`vertx-core/src/main/java/io/vertx/core/impl/ContextImpl.java:45`, `54-66`). `EventLoopExecutor` holds one Netty `EventLoop` and runs commands with `eventLoop.execute` (`vertx-core/src/main/java/io/vertx/core/impl/EventLoopExecutor.java:23-40`).
 
-`VertxImpl.createContext` builds that pair from the `EventLoop` argument (`vertx-core/src/main/java/io/vertx/core/impl/VertxImpl.java:587-615`). A context created without an existing Vert.x thread receives `nettyEventLoopGroup().next()` (`VertxImpl.java:483-485`). A context created from a non-Vert.x thread may instead reuse `stickyEventLoop()`, which caches an event loop chosen with `eventLoopGroup.next()` under the current thread id (`VertxImpl.java:501-502`, `537-551`). A duplicate context delegates `executor()` and `nettyEventLoop()` to the wrapped context (`vertx-core/src/main/java/io/vertx/core/impl/DuplicatedContext.java:83-94`).
+`VertxImpl.createContext` builds that pair from the `EventLoop` argument (`vertx-core/src/main/java/io/vertx/core/impl/VertxImpl.java:587-615`). `getOrCreateContext` calls `createContext(Thread)` when the thread has no current context (`VertxImpl.java:471-476`). That method (`VertxImpl.java:492-534`) does the assignment:
+
+- A Vert.x worker thread gets `ThreadingModel.WORKER` and `eventLoopGroup.next()` (`VertxImpl.java:494-495`).
+- A Vert.x event-loop thread gets `ThreadingModel.EVENT_LOOP` and the current executor (`VertxImpl.java:497-498`).
+- Any other thread takes `stickyEventLoop()`, which caches an event loop chosen with `eventLoopGroup.next()` under the current thread id (`VertxImpl.java:501-502`, `537-551`). If an event-executor provider returns an executor for that thread, the context is `ThreadingModel.EXTERNAL` (`vertx-core/src/main/java/io/vertx/core/ThreadingModel.java:35-39`, `VertxImpl.java:505-529`). Otherwise it is `ThreadingModel.EVENT_LOOP` on the sticky loop (`VertxImpl.java:531`).
+
+A private overload in the same file calls `nettyEventLoopGroup().next()` and has no caller in `VertxImpl.java`. A duplicate context delegates `executor()` and `nettyEventLoop()` to the wrapped context (`vertx-core/src/main/java/io/vertx/core/impl/DuplicatedContext.java:83-94`).
 
 ## Context ordering
 
@@ -34,7 +40,7 @@ Each `ContextBase` has its own `Object[] locals` (`vertx-core/src/main/java/io/v
 
 The public verticle hooks are `init`, `start(Promise<Void>)`, and `stop(Promise<Void>)` (`vertx-core/src/main/java/io/vertx/core/Verticle.java:49-73`). This tree has no public enum with the states CREATED, STARTING, RUNNING, STOPPING, STOPPED, and FAILED.
 
-`DeploymentContextImpl` uses three int states: `ST_DEPLOYED`, `ST_UNDEPLOYING`, and `ST_UNDEPLOYED` (`vertx-core/src/main/java/io/vertx/core/impl/deployment/DefaultDeploymentManager.java:166-172`). `deploy` inserts the deployment into a map, calls `deployment.deploy`, and on success publishes it (`DefaultDeploymentManager.java:126-154`). On failure it calls `rollback` (`DefaultDeploymentManager.java:155-158`). `rollback` moves the state to `ST_UNDEPLOYING`, undeploys children, then sets `ST_UNDEPLOYED` and calls `deployment.cleanup` (`DefaultDeploymentManager.java:183-194`).
+`DeploymentContextImpl` uses three int states: `ST_DEPLOYED`, `ST_UNDEPLOYING`, and `ST_UNDEPLOYED` (`vertx-core/src/main/java/io/vertx/core/impl/deployment/DefaultDeploymentManager.java:166-172`). `deploy` records the deployment while it is in progress, calls `deployment.deploy`, and on success stores it (`DefaultDeploymentManager.java:126-135`). If a parent exists and `addChild` returns false, that success path undeploys the new deployment as an orphan and fails the result instead of publishing it (`DefaultDeploymentManager.java:136-147`). On deploy failure it calls `rollback` (`DefaultDeploymentManager.java:155-158`). `rollback` moves the state to `ST_UNDEPLOYING` and undeploys children, then sets `ST_UNDEPLOYED`. It calls `deployment.cleanup` only when the child result succeeded; a failed child result is returned instead (`DefaultDeploymentManager.java:183-195`).
 
 ## Cleanup
 
@@ -51,7 +57,7 @@ Instance shutdown closes worker pools before `eventLoopGroup.shutdownGracefully(
 ## Non-findings
 
 - No `Send` / `!Send` distinction exists in the Java types read here.
-- No single written assignment policy covers every context. The traced paths are `EventLoopGroup.next()` and the sticky cache in `stickyEventLoop`.
+- No single written assignment policy covers every context. The traced paths are inside `createContext(Thread)`: `eventLoopGroup.next()` for a Vert.x worker, the current event-loop executor for a Vert.x event-loop thread, and `stickyEventLoop()` for every other thread, with `ThreadingModel.EXTERNAL` when a provider executor exists.
 - Event-loop queue saturation and a reject-versus-wait policy for `EventLoop.execute` were not specified in the files read here. The traced rejection path is the worker pool's `RejectedExecutionException`.
 - Panic and unwind policy were not found. The traced failure path reports a throwable through `ContextImpl.reportException` (`ContextImpl.java:178-187`).
 - The 4.5.37 tree was not checked out. Behavior above is 5.2.4 only.
