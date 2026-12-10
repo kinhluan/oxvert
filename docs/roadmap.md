@@ -56,15 +56,15 @@ TCP, HTTP, a Vert.x bridge, a distributed bus, production hardening, and Bazel a
 
 | Decision | Current direction |
 |---|---|
-| Upstream baseline | Vert.x 5.2.4, commit 52484be1a68f5edf858809e093ef98453af434e5, recorded in docs/upstream/vertx-pin.md. RFC-0002 has not written the compatibility matrix |
-| Async context serialization | Critical unresolved semantic choice |
-| Reactor assignment | Candidate round-robin; load and fairness policy open |
-| Send / !Send API | Define local versus cross-thread handles |
+| Upstream baseline | Version source is [vertx-pin.md](upstream/vertx-pin.md). RFC-0002 Draft proposes a compatibility matrix and is not accepted |
+| Async context serialization | RFC-0101 Draft proposes one outermost poll or callback. An inline callback stays inside that unit. `.await` suspends only on `Poll::Pending`. Not accepted |
+| Reactor assignment | RFC-0100 Draft proposes: stay on the current reactor, otherwise round-robin. Not accepted |
+| Send / !Send API | RFC-0101 Draft proposes a `!Send` local handle and a `Send` enqueue handle. Not accepted |
 | Event bus payload | Typed boundary; erased or encoded core still to benchmark |
-| Queue saturation | Reject, await, or another explicit policy; never silent loss by default |
-| Shutdown | Drain and cancel deadlines, and blocking-task handling, are open |
-| Panic isolation | Depends on unwind strategy and task boundaries |
-| License | Apache-2.0 proposed; review before copying upstream code |
+| Queue saturation | RFC-0100 Draft proposes admission permits that bound live tasks, and a ready queue that keeps wakes. One turn polls each already-ready task at most once, then takes at most one admission item. Not accepted |
+| Shutdown | RFC-0100 Draft proposes a deadline supplied by the owner on the creating thread. A task holds a submit handle. A timeout still owns the reactor thread. Dropping the owner requests stop, then joins from the creating thread, even when shutdown was never called. The duration is not chosen |
+| Panic isolation | RFC-0100 Draft proposes `catch_unwind` when unwind is enabled. The task is retired, its permit returns, and the current context is restored. Not accepted |
+| License | Apache-2.0 approved by the project owner; review third-party obligations before incorporating upstream code |
 | MSRV and platforms | Rust 2024 proposed; exact MSRV and support matrix open |
 | Name availability | OxVert chosen; crates.io and trademark availability not verified |
 | Performance | No benchmark or implementation results yet |
@@ -76,19 +76,26 @@ M0 code starts in a separate plan after all of the following are true:
 
 - [x] `docs/upstream/vertx-pin.md` names a verified tag and commit
 - [x] RFC-0000, RFC-0001, RFC-0003, and RFC-0005 exist as Draft
-- [x] RFC-0100 and RFC-0101 exist and their design sections are still unwritten
+- [x] RFC-0002, RFC-0100, and RFC-0101 contain written Draft proposals: a proposed design, invariants, and conformance tests
+- [ ] RFC-0002, RFC-0100, and RFC-0101 have a review record, and that review has set their status
 - [x] Workspace `cargo test --workspace` passes
 - [ ] A reviewer accepts the runtime and context contracts
+
+## Resource efficiency validation
+
+M0 acceptance includes reproducible startup-to-ready, idle RSS, idle CPU, and simple context-dispatch baselines, recording reactor count, features, hardware, and container limits. These measurements do not add numerical pass/fail thresholds before budgets are reviewed. Loaded RSS, CPU time per operation, throughput, and p99 latency expand with lifecycle and messaging workloads. See [concept section 5](oxvert-concept.md#5-build--runtime-efficiency).
+
+Reserved RFC-0613 covers runtime resource budgets; RFC-0614 covers initialization and optional build-time preparation. Neither adds a prerequisite for starting M0.
 
 ## Next plan
 
 The next plan is `M0 reactor and context`. It may add code under `crates/oxvert-core` only after a reviewer accepts contracts for:
 
 - assigning a context to one reactor for the life of that context
-- the serialization unit: a synchronous callback or poll, or a whole asynchronous task
-- the `Send` / `!Send` boundary of a handle
-- a bounded queue policy
-- shutdown that rejects new work and leaves no reactor thread behind
-- panic behavior under the chosen unwind or abort policy
+- the serialization unit: one outermost poll or synchronous callback dispatched by the reactor. An inline callback stays inside that unit. `.await` suspends only when the operand returns `Poll::Pending`
+- a context id distinct from the reactor id, with current-context setup and restore at that outermost boundary, and local access only while that id is current
+- admission permits that bound live tasks, a ready queue that keeps a wake, FIFO only for taking the admission queue, and a bounded turn: each already-ready task is polled at most once, then at most one admission item is taken
+- shutdown that rejects new work. The owner lives on the creating thread. A task holds a submit handle and cannot shutdown, join, or drop the owner. A timeout means the owner stopped waiting. The runtime still owns the reactor thread until that thread drops remaining work and exits. Dropping the owner requests that stop, then joins from the creating thread, including when shutdown was never called and a submit handle is still alive. It does not detach the thread. A poll or task `Drop` that does not return is not reported as stopped
+- panic behavior: when unwind is enabled, the panicked task is retired, its permit returns, and the current context is restored. Abort ends the process
 
 That plan adds Tokio with the features RFC-0100 names explicitly, and it adds tests for the M0 checklist in concept section 7. This startup plan does not implement that code.

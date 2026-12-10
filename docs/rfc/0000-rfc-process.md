@@ -35,9 +35,45 @@ None for this draft.
 
 ## Proposed design
 
-An RFC moves Draft → Proposed → Accepted or Rejected → Implemented. Superseded applies when a later RFC replaces it.
+Status moves only along these edges:
 
-Accepted is a review outcome. Implemented is a later outcome. An RFC is not implemented merely because it was accepted. The change that creates an RFC leaves its status at Draft. A reviewer changes the status in a later change.
+```text
+Draft → Proposed
+Proposed → Accepted
+Proposed → Rejected
+Rejected → Draft
+Accepted → Implemented
+Accepted → Superseded
+Implemented → Superseded
+```
+
+Rejected does not lead to Accepted or to Implemented. Draft does not lead to Implemented. Proposed does not lead to Implemented. Superseded does not lead to Implemented.
+
+Accepted is a review outcome. Implemented is a later outcome, when a change lands the behavior the RFC specifies. An RFC is not implemented merely because it was accepted. The change that creates an RFC leaves its status at Draft.
+
+Who may accept or reject:
+
+- The reviewer is a person who can push the default branch.
+- This repository has no MAINTAINERS file. Until that file exists and names the reviewers, the reviewer is the GitHub owner of `kinhluan/oxvert`.
+- The author of an RFC does not accept that RFC.
+- An agent note, a commit message, or a pull-request comment does not by itself set Accepted or Rejected.
+
+Where the decision is recorded:
+
+- The RFC has a `## Review record` section.
+- A decision row has the date, the reviewer's login, the decision (`Accepted` or `Rejected`), the commit that was reviewed, and a stable pull-request or issue id.
+- The reviewed commit already exists when the row is written. The row does not contain the hash of the commit that adds the row. That hash covers the row, so it cannot be filled in beforehand.
+- The commit that records the decision is the commit that introduced the row. Readers find it from Git history of the RFC file. It is not copied into the row.
+- The recording commit does not change the normative sections. If it does, the reviewed commit is not the text being accepted, and the row is not a valid acceptance.
+- The status line and the latest row of that section match. If the section is empty, or the latest row and the status line disagree, the RFC is not Accepted.
+
+What dependencies must have reached:
+
+- Every RFC named in `Depends on` must be Accepted or Implemented before this RFC can be Accepted.
+- Draft, Proposed, Rejected, and Superseded dependencies block acceptance.
+- One recording commit may accept a chain. Each row added in that commit names the same reviewed commit and the same pull-request or issue id, and the rows list the RFC ids in dependency order. The recording commit's hash is not written into the rows. A later RFC in the chain is not Accepted if an earlier one in that commit is not.
+
+A revision of a Rejected RFC moves it to Draft and does not keep the rejected row as a grant of acceptance. The new review is a new row.
 
 Other records keep the roles named in the concept:
 
@@ -57,7 +93,11 @@ None for this draft.
 - A new RFC file is created with status Draft.
 - Status names are Draft, Proposed, Accepted, Rejected, Implemented, and Superseded.
 - Accepted does not mean Implemented.
+- Rejected does not become Implemented.
 - A published ID is not reused for a different subject.
+- Acceptance requires a matching review record and dependencies that are Accepted or Implemented.
+- The review record names the commit that was reviewed and a pull-request or issue id. It does not name the hash of the commit that contains the record.
+- The author of an RFC does not accept it. An agent note does not accept it.
 
 ## Concurrency, ownership and failure modes
 
@@ -89,7 +129,11 @@ None for this draft.
 
 ## Unresolved questions
 
-None for this draft.
+None for this draft. The missing MAINTAINERS file is the current acceptor rule above, not an open status edge.
+
+## Review record
+
+None. Status stays Draft until a reviewer writes a row here with the date, login, decision, the commit that was reviewed, and a pull-request or issue id. The commit that adds the row is found from Git history and is not written into the row. An agent note is not a review record.
 
 ## References
 

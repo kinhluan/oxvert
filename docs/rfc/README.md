@@ -4,7 +4,7 @@
 
 Derived from [oxvert-concept.md](../oxvert-concept.md) section 6. Ranges below are reserved planning identifiers, not accepted RFCs. Avoid writing every RFC upfront. Split or merge as evidence warrants. Keep an ID stable once it is published.
 
-An RFC moves Draft → Proposed → Accepted or Rejected → Implemented. Superseded applies when a later RFC replaces it. An accepted RFC is not implemented merely because it was accepted.
+Status changes follow [RFC-0000](0000-rfc-process.md). Draft leads to Proposed. Proposed leads to Accepted or to Rejected. Rejected leads back to Draft when the RFC is revised, and does not lead to Implemented. Accepted leads to Implemented, or to Superseded when a later RFC replaces it. Implemented leads to Superseded in that same case. An accepted RFC is not implemented merely because it was accepted.
 
 | Record | Role |
 |---|---|
@@ -147,5 +147,9 @@ RFC-0005 defines architecture principles. RFC-0601 defines measurement and enfor
 | 0610 | Performance Regression Policy |
 | 0611 | MSRV Policy |
 | 0612 | Documentation Standards |
+| 0613 | Runtime Resource Budgets |
+| 0614 | Initialization & Build-time Preparation |
+
+RFC-0613 will define runtime resource budgets and measurement. RFC-0614 will evaluate initialization and optional build-time preparation with compilation-cost trade-offs. These are reserved backlog entries, not accepted designs or additional prerequisites for starting M0.
 
 Use [TEMPLATE.md](TEMPLATE.md) for new RFCs.

@@ -57,6 +57,12 @@ Local messaging comes before network transport. Required operations: send (one e
 
 Use typed APIs at boundaries and a common internal envelope where beneficial. Evaluate `Bytes` for encoded messages versus type-erased in-process payloads. Specify ordering scope, registration races, no-handler errors, mailbox saturation, late replies, cancellation, and cleanup. Do not promise exactly-once delivery. At-most-once is a proposed baseline, subject to a precise specification. Distributed transport is deferred.
 
+## Resource efficiency
+
+Following [concept section 5](oxvert-concept.md#5-build--runtime-efficiency), use explicit registration, small default features, and optional integrations. Budget reactors, workers, queues, and in-flight work against workload and container limits. Prefer event-driven waiting to busy polling; measure allocation, copying, and wakeup costs before optimizing.
+
+Quarkus-inspired build-time preparation is optional and must justify its build cost. Environment-dependent configuration, secrets, sockets, and threads remain runtime concerns. Reactor-count defaults and numerical resource budgets require benchmarks; the current architecture is still a proposal.
+
 ## Illustrative API
 
 The concept's builder, deploy, and bus sketches are not implemented and are not stable API commitments. Signatures, trait-object compatibility, and `Send` bounds are RFC decisions.
@@ -73,4 +79,4 @@ oxvert-eventbus/ registry, dispatcher, envelope, codec
 
 Dependency direction: `oxvert` → `oxvert-core` and `oxvert-eventbus` → `oxvert-core` → Tokio. Optional crates (`oxvert-net`, `oxvert-http`, `oxvert-web`, `oxvert-cluster`, `oxvert-bridge`, `oxvert-metrics`, `oxvert-macros`) are added only when justified. Cargo comes first. Bazel, remote cache, and remote execution wait until a compilation baseline exists.
 
-Proposed license: Apache-2.0, pending review of upstream license obligations and project owner approval.
+Project license: [Apache-2.0](../LICENSE), approved by the project owner. Third-party code retains its own license obligations; review those before incorporating upstream code.

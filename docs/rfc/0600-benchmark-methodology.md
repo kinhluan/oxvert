@@ -26,7 +26,7 @@ None for this draft.
 
 ## Proposed design
 
-Not written. Blocked on a reviewed design after docs/upstream/m0-contracts.md.
+Not written. Next step: write the measurement method from [benchmarks/README.md](../benchmarks/README.md), then request review. This draft does not define that method.
 
 ## Public API and examples
 
@@ -63,6 +63,10 @@ None for this draft.
 ## Migration / compatibility
 
 None for this draft.
+
+## Review record
+
+None. Status stays Draft until a reviewer writes a row here with the date, login, decision, the commit that was reviewed, and a pull-request or issue id. The commit that adds the row is found from Git history and is not written into the row. An agent note is not a review record.
 
 ## Unresolved questions
 

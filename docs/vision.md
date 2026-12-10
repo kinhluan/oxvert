@@ -25,6 +25,7 @@ The name combines Ox (oxide, evoking Rust) and Vert (Vertex, Verticle and Vert.x
 - Context-oriented concurrency rather than a thin wrapper over Tokio.
 - Explicit lifecycle and bounded resource consumption.
 - Compile-time efficiency as a first-class engineering constraint.
+- Quarkus-inspired resource efficiency: fast startup, a small runtime footprint, and measured CPU and memory costs without sacrificing build feedback.
 - Minimal default dependencies; optional integrations.
 - Specification-driven engineering: upstream research → RFC → implementation → conformance tests → benchmarks.
 - Rust-native async/await, ownership and error handling; do not recreate Java abstractions unnecessarily.

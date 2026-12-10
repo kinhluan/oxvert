@@ -94,11 +94,15 @@ Putting the aspirational timings into CI now would fail or pass for reasons the 
 
 ## Conformance tests and benchmarks
 
-The startup boundary check rejects a manifest that depends on Tokio. A later RFC-0100 change may add named Tokio features and must update that check in the same change. Benchmark method and budget are RFC-0600 and RFC-0601, not this document.
+The boundary check walks the `cargo metadata --all-features` resolve graph by package id and rejects a resolved dependency on Tokio while RFC-0100 is not Accepted or Implemented. A later RFC-0100 change may add the features that RFC names and must update that check in the same change. Benchmark method and budget are RFC-0600 and RFC-0601, not this document.
 
 ## Migration / compatibility
 
 None for this draft.
+
+## Review record
+
+None. Status stays Draft until a reviewer writes a row here with the date, login, decision, the commit that was reviewed, and a pull-request or issue id. The commit that adds the row is found from Git history and is not written into the row. An agent note is not a review record.
 
 ## Unresolved questions
 

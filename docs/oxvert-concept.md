@@ -2,7 +2,7 @@
 
 **Status:** Draft / pre-implementation  
 **Repository:** https://github.com/kinhluan/oxvert.git  
-**Architecture reference:** Eclipse Vert.x 5.x (exact release tag and commit TBD)  
+**Architecture reference:** the verified pin in [vertx-pin.md](upstream/vertx-pin.md). This page does not restate the tag or commit.
 **Language:** Rust, edition 2024 (proposed)  
 **Working name history:** Ganglia → OxVert
 
@@ -23,6 +23,7 @@ The name combines Ox (oxide, evoking Rust) and Vert (Vertex, Verticle and Vert.x
 - Context-oriented concurrency rather than a thin wrapper over Tokio.
 - Explicit lifecycle and bounded resource consumption.
 - Compile-time efficiency as a first-class engineering constraint.
+- Quarkus-inspired resource efficiency: fast startup, a small runtime footprint, and measured CPU and memory costs without sacrificing build feedback.
 - Minimal default dependencies; optional integrations.
 - Specification-driven engineering: upstream research → RFC → implementation → conformance tests → benchmarks.
 - Rust-native async/await, ownership and error handling; do not recreate Java abstractions unnecessarily.
@@ -33,7 +34,7 @@ No custom async runtime, full Java API compatibility, HTTP framework, ORM, distr
 
 ## 2. Upstream reference strategy
 
-Use a pinned stable Vert.x 5.x release as the primary reference, with Vert.x 4.x as a secondary reference for established behavior and Quarkus integration. Record exact tag, commit, license and source paths before implementation. No exact release has yet been selected or verified.
+The only version source is [vertx-pin.md](upstream/vertx-pin.md). That note records the primary tag and commit, the secondary tag and commit, the license, and the source paths. If this concept and the pin disagree about a version, the pin wins. Use the primary pin as the reference, and the secondary pin for established behavior and Quarkus integration.
 
 Study the public contracts and corresponding implementations of Vertx, Context, ContextInternal, Verticle, deployment management, EventBus, MessageConsumer, worker execution and resource cleanup. Internal class names differ by version; verify against the pinned source rather than relying on historical names such as EventLoopContext.
 
@@ -145,6 +146,7 @@ oxvert/
 │   │   └── deployment/
 │   └── oxvert-eventbus/src/     # registry, dispatcher, envelope, codec
 ├── docs/
+│   ├── README.md
 │   ├── vision.md
 │   ├── architecture.md
 │   ├── roadmap.md
@@ -161,9 +163,25 @@ oxvert/
 └── .github/workflows/
 ```
 
-Dependency direction: oxvert → oxvert-core and oxvert-eventbus → oxvert-core → Tokio. Add optional oxvert-net, oxvert-http, oxvert-web, oxvert-cluster, oxvert-bridge, oxvert-metrics and oxvert-macros only when justified. Cargo first; establish compilation baseline before adding Bazel/rules_rust, remote cache and optional remote execution. Proposed license: Apache-2.0, pending review of upstream license obligations and project owner approval.
+Dependency direction: oxvert → oxvert-core and oxvert-eventbus → oxvert-core → Tokio. Add optional oxvert-net, oxvert-http, oxvert-web, oxvert-cluster, oxvert-bridge, oxvert-metrics and oxvert-macros only when justified. Cargo first; establish compilation baseline before adding Bazel/rules_rust, remote cache and optional remote execution. Project license: [Apache-2.0](../LICENSE), approved by the project owner. Third-party code retains its own license obligations; review those before incorporating upstream code.
 
-## 5. Compile-time engineering
+## 5. Build & Runtime Efficiency
+
+### Resource efficiency — inspired by Quarkus
+
+Quarkus separates build-time augmentation from runtime execution, moving metadata processing out of application startup. OxVert adopts this as a design inspiration rather than a compatibility target. Rust already produces native binaries; an additional augmentation framework is not assumed necessary. See [Quarkus extension architecture](https://quarkus.io/guides/writing-extensions/).
+
+- Prefer explicit module and handler registration over runtime discovery. Prepare immutable metadata ahead of startup where useful. Build-time generation stays optional and requires measured benefits that justify its compilation and maintenance costs; mandatory procedural macros remain a non-goal.
+- Keep integrations optional and default features small. Runtime startup should initialize only enabled services. Keep environment-dependent configuration, secrets, sockets, and threads in runtime initialization.
+- Budget reactor and worker counts, queue capacity, in-flight tasks and requests, and future connection pools. Evaluate defaults against container CPU and memory limits; more reactors are not automatically faster.
+- Wait for events when idle. Avoid busy polling and unnecessary background wakeups. Measure allocation, payload copying, and scheduling overhead on frequently executed paths before optimizing them.
+- Evaluate trade-offs explicitly: batching can reduce CPU cost while increasing latency; caching can reduce CPU cost while increasing memory. Preserve fairness, cancellation, and context semantics.
+
+Measure process start to application readiness, first-operation latency, idle and loaded RSS, peak RSS, idle CPU over a stated interval, CPU time per completed operation, throughput, and p50/p99 latency. Record workload, offered load, errors, warmup, reactor count, feature set, container limits, and hardware alongside the existing build environment. Compare identical workloads against Tokio-native baselines. RSS covers process memory beyond allocator statistics; see [Quarkus performance measurement](https://quarkus.io/guides/performance-measure/).
+
+M0 establishes startup, idle RSS, idle CPU, and simple context-dispatch baselines. Loaded and saturation measurements expand as lifecycle and messaging become available. No runtime resource thresholds become acceptance or CI gates until repeatable baselines and an explicit review establish budgets. Fast startup, low memory, low CPU, throughput, and build speed are separate goals; report regressions and trade-offs rather than claiming all improve together.
+
+### Compile-time engineering
 
 - Enable only required Tokio features; avoid tokio/full by default. Candidate dependencies: tokio, bytes, thiserror, tracing, tokio-util; each requires justification.
 - Avoid generic propagation through the entire stack. Use type erasure or non-generic internal functions where measured benefits outweigh allocation/dispatch costs.
@@ -304,6 +322,10 @@ The numbered ranges below supersede earlier sequential numbering proposals. They
 | 0610 | Performance Regression Policy |
 | 0611 | MSRV Policy |
 | 0612 | Documentation Standards |
+| 0613 | Runtime Resource Budgets |
+| 0614 | Initialization & Build-time Preparation |
+
+RFC-0613 will define thread, queue, task, CPU, and memory budgets and their measurement. RFC-0614 will evaluate explicit registration, startup work, and optional build-time preparation, including build-cost trade-offs. Both are reserved backlog entries, not accepted designs or additional prerequisites for starting M0.
 
 RFC-0005 defines architecture principles; RFC-0601 defines measurement and enforcement to avoid duplication. RFC-0305 covers messaging pressure, RFC-0405 network streaming pressure.
 
@@ -349,10 +371,11 @@ Before M0 acceptance, also resolve the relevant minimum error, safety, schedulin
 ## Conformance tests and benchmarks
 ## Migration / compatibility
 ## Unresolved questions
+## Review record
 ## References
 ```
 
-Suggested states: Draft → Proposed → Accepted/Rejected → Implemented; Superseded when replaced. An RFC is not implemented merely because accepted. ADR records why a choice was made; specifications record normative behavior; upstream notes record evidence; benchmarks record measured outcomes. Candidate ADRs: adopt Tokio, dedicated reactor threads, selective type erasure. Keep them proposed until reviewed.
+Status edges are defined in [RFC-0000](rfc/0000-rfc-process.md). Rejected does not lead to Implemented. An RFC is not implemented merely because it was accepted. ADR records why a choice was made; specifications record normative behavior; upstream notes record evidence; benchmarks record measured outcomes. Candidate ADRs: adopt Tokio, dedicated reactor threads, selective type erasure. Keep them proposed until reviewed.
 
 ## 7. Milestones and delivery plan
 
@@ -381,6 +404,7 @@ Indicative eight-week sequence: week 1 research/RFCs; week 2 reactor; week 3 con
 - Bounded queues or explicit admission policy; no silent unbounded growth.
 - Graceful shutdown, rejection of new work and no orphan reactor threads.
 - Reproducible clean/incremental build baseline.
+- Reproducible startup-to-ready, idle RSS, idle CPU, and simple context-dispatch baselines with reactor count and environment recorded; numerical budgets remain pending measurement and review.
 
 ### Validation strategy
 
@@ -390,7 +414,7 @@ Use unit tests, integration/conformance tests, stress tests and reproducible ben
 
 | Decision | Current direction / risk |
 |---|---|
-| Upstream baseline | Vert.x 5.x; exact tag/commit pending |
+| Upstream baseline | Version source is [vertx-pin.md](upstream/vertx-pin.md). This table does not restate the tag or commit |
 | Async context serialization | Critical unresolved semantic choice |
 | Reactor assignment | Candidate round-robin; load/fairness policy TBD |
 | Send / !Send API | Define local vs cross-thread handles |
@@ -398,7 +422,7 @@ Use unit tests, integration/conformance tests, stress tests and reproducible ben
 | Queue saturation | Reject, await or other explicit policy; never silent loss by default |
 | Shutdown | Drain/cancel deadlines and blocking task handling TBD |
 | Panic isolation | Depends on unwind strategy and task boundaries |
-| License | Apache-2.0 proposed; review before copying upstream code |
+| License | Apache-2.0 approved by the project owner; review third-party obligations before incorporating upstream code |
 | MSRV/platforms | Rust 2024 proposed; exact MSRV and support matrix TBD |
 | Name availability | OxVert chosen; crates.io/trademark availability not verified |
 | Performance | No benchmark or implementation results yet |

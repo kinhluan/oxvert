@@ -86,15 +86,21 @@ A single crate would make the dependency rule invisible to Cargo. The concept ch
 
 ## Conformance tests and benchmarks
 
-The workspace boundary check in the startup plan fails the build if `oxvert-core` depends on the facade or the event bus, and if any manifest depends on Tokio before RFC-0100 adds it.
+`scripts/check-crate-boundaries.sh` runs `cargo metadata --format-version 1 --offline --all-features` and walks `resolve.nodes` by package id. It does not scan manifest text, and it does not union every package that shares a name. A comment cannot fail the build. A rename is not the package id. `--all-features` is what places optional dependencies into the resolved graph this check reads. An optional dependency omitted from that resolve is not an edge.
+
+The check fails the build unless the resolved normal edges of `oxvert-eventbus` include `oxvert-core` and those of `oxvert` include both. It fails if the resolved closure of `oxvert-core`, including dev and build edges, reaches `oxvert`, `oxvert-eventbus`, or a networking, clustering, or observability crate (`hyper`, `axum`, `tonic`, `h2`, and names under the `oxvert-net`, `oxvert-http`, `oxvert-web`, `oxvert-cluster`, `oxvert-bridge`, and `oxvert-metrics` prefixes). While RFC-0100 is not Accepted or Implemented, it also fails if any workspace member's resolved closure contains `tokio`.
 
 ## Migration / compatibility
 
 None for this draft.
 
+## Review record
+
+None. Status stays Draft until a reviewer writes a row here with the date, login, decision, the commit that was reviewed, and a pull-request or issue id. The commit that adds the row is found from Git history and is not written into the row. An agent note is not a review record.
+
 ## Unresolved questions
 
-RFC-0002 has not written the compatibility matrix this module graph will be compared against.
+RFC-0002 Draft proposes the compatibility matrix. That proposal is not accepted, so this module graph is not yet compared with an accepted matrix.
 
 ## References
 
