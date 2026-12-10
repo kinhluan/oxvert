@@ -197,8 +197,14 @@ Technical follow-up: [2026-12-10 agent review](../reviews/2026-12-10-m0-proposal
 |---|---|---|---|---|
 | 2026-12-10 | kinhluan | Accepted | 1a67932ea517dc4a91a684b4e9c79217f4a5ab69 | https://github.com/kinhluan/oxvert/pull/1 |
 | 2026-12-10 | kinhluan | Accepted | 5951e4c48d8ffc759a96aa1f1b9516f412a21da8 | https://github.com/kinhluan/oxvert/issues/2 |
+| 2026-12-10 | kinhluan | Accepted | 0ca2738f622e71cacbc5402fc934b1739c0aad82 | https://github.com/kinhluan/oxvert/issues/4 |
 
 The `1a67932ea517dc4a91a684b4e9c79217f4a5ab69` row records that commit only. Normative edits after that commit are not covered by that row. The latest row records the review of commit `5951e4c48d8ffc759a96aa1f1b9516f412a21da8`. The written review is [2026-12-10 LocalSet scheduling review](../reviews/2026-12-10-localset-scheduling-review.md). That review is not the decision.
+
+
+Latest decision: the maintainer explicitly instructed Codex to record acceptance and commit/push this revision under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the agent's technical review is not the decision. Dependency order for this acceptance is RFC-0100, then RFC-0101; their other dependencies are already Accepted.
+
+The accepted revision is `0ca2738f622e71cacbc5402fc934b1739c0aad82`. The [lifecycle correction technical review](../reviews/2026-12-10-lifecycle-correction-review.md) covers the implementation and API changes. The maintainer accepts the explicit relaxation from indefinite retention of every panic report to an entry-bounded queue with oldest-entry eviction and an observable dropped-report counter, as well as orphan-local cleanup, atomic close/admit, local destructor context, and StoppedWithFailures. Earlier acceptance rows cover only their own revisions. This recording change does not alter normative text.
 
 ## References
 
