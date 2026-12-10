@@ -192,11 +192,22 @@ fn reactor_main(shared: Arc<Shared>, index: usize) {
         }
     };
     shared.report_startup(false);
+    // Declared before `local`, so it runs after the LocalSet drops its tasks.
+    let _clear_locals = ClearLocals;
     let local = LocalSet::new();
     let shared_loop = Arc::clone(&shared);
     tokio.block_on(local.run_until(async move {
         shared_loop.run_loop(index).await;
     }));
+}
+
+/// Drops every context map after the reactor's tasks have been dropped.
+struct ClearLocals;
+
+impl Drop for ClearLocals {
+    fn drop(&mut self) {
+        tls::clear_locals();
+    }
 }
 
 /// Owner of the runtime. It is `!Send` and stays on the creating thread.

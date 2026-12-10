@@ -88,7 +88,8 @@ impl Context {
     /// Dropping a [`Context`] or [`ContextSend`] does not close it and does not
     /// remove its locals. After `close`, a new submission for this id returns
     /// [`RuntimeError::Closed`]. Locals stay until every admitted callback and
-    /// task of this id has finished, panicked, or been dropped. The reactor
+    /// task of this id has finished, panicked, or been dropped. The body is
+    /// dropped first, so its destructor still observes those locals. The reactor
     /// then drops that map. An inline [`Context::execute`] is part of the
     /// caller's unit. A second `close` returns `Ok(())`.
     pub fn close(&self) -> Result<(), RuntimeError> {

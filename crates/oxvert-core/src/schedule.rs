@@ -115,6 +115,11 @@ impl Unit {
 
 impl Drop for Unit {
     fn drop(&mut self) {
+        // The body destructor is still inside this unit. Drop it before the
+        // unit count can reach zero and remove the context locals.
+        let previous = tls::replace_current(Some(self.context_id));
+        drop(std::mem::replace(&mut self.body, TaskBody::Callback(None)));
+        tls::replace_current(previous);
         self.release();
         if self.tracked {
             self.tracked = false;
@@ -598,7 +603,6 @@ impl Shared {
         for context in contexts {
             self.note_unit_ended(context, reactor);
         }
-        tls::clear_locals();
     }
 
     fn record_spawn(&self, task: u64) {

@@ -1201,6 +1201,121 @@ fn close_on_another_runtime_keeps_that_runtimes_locals() {
     assert_eq!(*b_at.lock().unwrap(), b_thread);
 }
 
+struct LogDrop {
+    log: Arc<Mutex<Vec<&'static str>>>,
+    label: &'static str,
+}
+
+impl Drop for LogDrop {
+    fn drop(&mut self) {
+        self.log.lock().unwrap().push(self.label);
+    }
+}
+
+struct PendingProbe {
+    context: Context,
+    started: Arc<AtomicBool>,
+    saw: Arc<AtomicBool>,
+    log: Arc<Mutex<Vec<&'static str>>>,
+    armed: bool,
+}
+
+impl Drop for PendingProbe {
+    fn drop(&mut self) {
+        let seen = self
+            .context
+            .with_locals(|map| map.get::<u32>().copied())
+            .ok()
+            .flatten();
+        self.saw.store(seen == Some(7), Ordering::SeqCst);
+        self.log.lock().unwrap().push("future");
+    }
+}
+
+impl Future for PendingProbe {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _context: &mut TaskContext<'_>) -> Poll<()> {
+        let probe = self.get_mut();
+        if !probe.armed {
+            let log = Arc::clone(&probe.log);
+            probe
+                .context
+                .with_locals(|map| {
+                    map.insert(7u32);
+                    map.insert(LogDrop {
+                        log,
+                        label: "locals",
+                    });
+                })
+                .unwrap();
+            probe.armed = true;
+            probe.started.store(true, Ordering::SeqCst);
+        }
+        Poll::Pending
+    }
+}
+
+fn arm_pending_probe(
+    runtime: &Runtime,
+) -> (
+    crate::ContextSend,
+    Arc<AtomicBool>,
+    Arc<Mutex<Vec<&'static str>>>,
+) {
+    let seed = runtime.create_context();
+    let started = Arc::new(AtomicBool::new(false));
+    let saw = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let send = Arc::new(Mutex::new(None));
+    seed.run_on_context({
+        let started = Arc::clone(&started);
+        let saw = Arc::clone(&saw);
+        let log = Arc::clone(&log);
+        let send = Arc::clone(&send);
+        move || {
+            let context = Context::create_on_reactor().unwrap();
+            *send.lock().unwrap() = Some(context.send());
+            let probe = context.clone();
+            context
+                .spawn_local(PendingProbe {
+                    context: probe,
+                    started,
+                    saw,
+                    log,
+                    armed: false,
+                })
+                .unwrap();
+        }
+    })
+    .unwrap();
+    drive_until(runtime, || started.load(Ordering::SeqCst));
+    let send = send.lock().unwrap().clone().unwrap();
+    (send, saw, log)
+}
+
+#[test]
+fn pending_drop_after_close_sees_locals() {
+    let runtime = auto(1, 4);
+    let (send, saw, log) = arm_pending_probe(&runtime);
+    assert!(log.lock().unwrap().is_empty());
+    send.close().unwrap();
+    assert!(log.lock().unwrap().is_empty());
+    drop(runtime);
+    assert!(saw.load(Ordering::SeqCst));
+    assert_eq!(*log.lock().unwrap(), ["future", "locals"]);
+}
+
+#[test]
+fn pending_drop_on_shutdown_sees_locals() {
+    let runtime = auto(1, 4);
+    let (_send, saw, log) = arm_pending_probe(&runtime);
+    assert!(log.lock().unwrap().is_empty());
+    drop(runtime);
+    assert!(saw.load(Ordering::SeqCst));
+    assert_eq!(*log.lock().unwrap(), ["future", "locals"]);
+}
+
 #[test]
 fn send_handle_enqueues_to_its_context_id() {
     let runtime = auto(1, 8);
