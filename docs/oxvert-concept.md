@@ -434,3 +434,9 @@ These are starting points for upstream research, not a claim that the repositori
 6. Record measurements and revise architecture before expanding scope.
 
 **Deliverable boundary:** This document consolidates the concept and planning discussions. It is not a set of accepted RFCs, a verified upstream analysis, an implementation, or a repository modification.
+
+## Derived docs
+
+- [vision.md](vision.md) — section 1
+- [architecture.md](architecture.md) — sections 3 and 4
+- [roadmap.md](roadmap.md) — sections 6, 7, 8, and 10
