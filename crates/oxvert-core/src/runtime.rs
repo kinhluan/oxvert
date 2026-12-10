@@ -79,6 +79,8 @@ impl std::error::Error for RuntimeError {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShutdownOutcome {
     Stopped,
+    /// All threads exited, but at least one reactor failed.
+    StoppedWithFailures,
     TimedOut,
 }
 
@@ -87,6 +89,7 @@ pub enum ShutdownOutcome {
 pub struct Builder {
     reactors: usize,
     capacity: usize,
+    report_capacity: usize,
     #[cfg(test)]
     fail_reactor: Option<usize>,
 }
@@ -102,6 +105,7 @@ impl Builder {
         Self {
             reactors: 1,
             capacity: 32,
+            report_capacity: 256,
             #[cfg(test)]
             fail_reactor: None,
         }
@@ -112,6 +116,7 @@ impl Builder {
         self
     }
 
+    /// Maximum admitted tasks per reactor, including Pending tasks.
     pub fn capacity(mut self, capacity: usize) -> Self {
         self.capacity = capacity;
         self
@@ -120,6 +125,13 @@ impl Builder {
     #[cfg(test)]
     pub fn fail_reactor(mut self, index: usize) -> Self {
         self.fail_reactor = Some(index);
+        self
+    }
+
+    /// Maximum retained panic reports across the runtime (default 256).
+    /// Overflow evicts the oldest report and increments dropped_panic_reports.
+    pub fn panic_report_capacity(mut self, capacity: usize) -> Self {
+        self.report_capacity = capacity;
         self
     }
 
@@ -134,7 +146,7 @@ impl Builder {
         let fail_at = self.fail_reactor;
         #[cfg(not(test))]
         let fail_at = None;
-        let shared = Shared::new(self.reactors, self.capacity, fail_at);
+        let shared = Shared::new(self.reactors, self.capacity, self.report_capacity, fail_at);
         let mut joins = Vec::with_capacity(self.reactors);
         for index in 0..self.reactors {
             let thread_shared = Arc::clone(&shared);
@@ -283,8 +295,19 @@ impl Runtime {
         self.shared.reactor_thread(reactor)
     }
 
+    /// Snapshot retained reports, including reports from contexts whose handles are gone.
     pub fn panic_reports(&self) -> Vec<PanicReport> {
         self.shared.panic_reports()
+    }
+
+    /// Removes and returns all currently retained reports in recording order.
+    pub fn take_panic_reports(&self) -> Vec<PanicReport> {
+        self.shared.take_panic_reports()
+    }
+
+    /// Reports evicted by the capacity limit. Draining does not reset this counter.
+    pub fn dropped_panic_reports(&self) -> u64 {
+        self.shared.dropped_panic_reports()
     }
 
     #[cfg(test)]

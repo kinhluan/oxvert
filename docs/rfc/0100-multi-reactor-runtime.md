@@ -212,7 +212,9 @@ This change adds no crate and no dependency. A later revision that is Accepted a
 
 ## Security and observability
 
-A panic report must not be dropped on the floor when unwind is enabled. No metric is defined here.
+Panic reports are recorded independently of context lifetime in a runtime-owned bounded queue. The default capacity is 256 entries, configurable through Builder::panic_report_capacity (zero retains no entries). When full, the oldest entry is evicted and dropped_panic_reports increments; overflow is observable. panic_reports snapshots retained entries and take_panic_reports drains them without resetting the overflow counter. Recording order is preserved across context destruction. This is an entry-count bound, not a bound on message bytes.
+
+StoppedWithFailures means all reactor threads have exited but at least one failed. Repeated shutdown/join preserves that outcome. TimedOut still means the caller stopped waiting; Failed remains the submission error for a failed reactor. Owner-thread misuse remains an error, not a stopped outcome.
 
 ## Alternatives and trade-offs
 
@@ -280,3 +282,7 @@ The `1a67932ea517dc4a91a684b4e9c79217f4a5ab69` row records that commit only. Nor
 - RFC-0003
 - RFC-0101
 - [oxvert-concept.md](../oxvert-concept.md) section 3.1
+
+## Lifecycle correction
+
+The bounded report policy and StoppedWithFailures text above revise the earlier contract. Approval of this revision must be identified by its reviewed commit in the Review record. The implementation's corresponding tests are fire_and_forget_panic_is_reported, panic_reports_are_bounded_ordered_and_drainable, zero_panic_report_capacity_counts_every_report, and panicked_reactor_rejects_submission_and_shutdown. The technical review is [lifecycle correction review](../reviews/2026-12-10-lifecycle-correction-review.md); it does not itself grant acceptance.

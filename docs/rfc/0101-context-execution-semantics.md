@@ -208,3 +208,11 @@ The `1a67932ea517dc4a91a684b4e9c79217f4a5ab69` row records that commit only. Nor
 - RFC-0002
 - [oxvert-concept.md](../oxvert-concept.md) section 3.2
 - [Await expressions](https://doc.rust-lang.org/reference/expressions/await-expr.html), Rust reference
+
+## Context-lifetime correction
+
+This revision uses one atomic word for the closed bit and in-flight unit count, so close observes the admission count at its own linearization point. Dropping one handle does not close a context. Once its last handle and last admitted unit are gone, orphan locals are removed on the owning reactor. A local value retaining a context handle forms a cycle and requires explicit close.
+
+Local destructors run with their owner context current, restore the previous context after cleanup, and cannot borrow/recreate locals or submit new work to the context being destroyed. with_locals returns Closed during cleanup. A destructor of a task body still observes its locals before local cleanup begins.
+
+Approval of these changes must name their reviewed commit in the Review record; older rows do not cover this revision. See the [technical review](../reviews/2026-12-10-lifecycle-correction-review.md). Test coverage includes close_and_admit_have_one_linearization_order, last_handle_and_unit_drop_cleans_orphan_locals and local_destructor_has_owner_context_and_cannot_recreate_locals. The concurrency regression test is not an exhaustive memory-model proof.

@@ -57,6 +57,9 @@ impl Context {
     /// Lends this context's locals. A nested call while the map is borrowed
     /// returns [`RuntimeError::LocalsBusy`] instead of panicking.
     pub fn with_locals<R>(&self, f: impl FnOnce(&mut LocalMap) -> R) -> Result<R, RuntimeError> {
+        if tls::is_cleaning(self.state.id) {
+            return Err(RuntimeError::Closed);
+        }
         if tls::current() != Some(self.state.id) {
             return Err(RuntimeError::WrongContext);
         }
@@ -81,8 +84,9 @@ impl Context {
 
     /// Closes this context on its reactor.
     ///
-    /// Dropping a [`Context`] or [`ContextSend`] does not close it and does not
-    /// remove its locals. After `close`, a new submission for this id returns
+    /// Dropping one handle does not close the context. When the last handle
+    /// and admitted unit are gone, orphan locals are removed on the reactor.
+    /// A local value retaining a handle still requires explicit close to break that ownership cycle. After `close`, a new submission for this id returns
     /// [`RuntimeError::Closed`]. Locals stay until every admitted callback and
     /// task of this id has finished, panicked, or been dropped. The body is
     /// dropped first, including a job admitted and not yet spawned, so its

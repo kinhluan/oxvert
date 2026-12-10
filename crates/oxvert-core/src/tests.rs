@@ -880,7 +880,7 @@ fn close_from_another_thread_drops_idle_locals_on_the_reactor() {
 }
 
 #[test]
-fn dropping_a_handle_does_not_drop_locals() {
+fn last_handle_and_unit_drop_cleans_orphan_locals() {
     let runtime = auto(1, 4);
     let seed = runtime.create_context();
     let dropped = Arc::new(AtomicBool::new(false));
@@ -916,7 +916,7 @@ fn dropping_a_handle_does_not_drop_locals() {
         })
         .unwrap();
     drive_until(&runtime, || observed.load(Ordering::SeqCst));
-    assert!(!dropped.load(Ordering::SeqCst));
+    drive_until(&runtime, || dropped.load(Ordering::SeqCst));
     runtime.shutdown(Duration::from_secs(2)).unwrap();
     assert!(dropped.load(Ordering::SeqCst));
     assert_eq!(
@@ -1036,14 +1036,17 @@ fn close_leaves_another_contexts_locals() {
     let seed = runtime.create_context();
     let first_dropped = Arc::new(AtomicBool::new(false));
     let second_dropped = Arc::new(AtomicBool::new(false));
+    let keep = Arc::new(Mutex::new(None));
     let second_stored = Arc::new(AtomicBool::new(false));
     seed.run_on_context({
         let first_dropped = Arc::clone(&first_dropped);
         let second_dropped = Arc::clone(&second_dropped);
+        let keep = Arc::clone(&keep);
         let second_stored = Arc::clone(&second_stored);
         move || {
             let first = Context::create_on_reactor().unwrap();
             let second = Context::create_on_reactor().unwrap();
+            *keep.lock().unwrap() = Some(second.send());
             let first_body = first.clone();
             let second_body = second.clone();
             first
@@ -1086,6 +1089,7 @@ fn close_leaves_another_contexts_locals() {
 
 #[test]
 fn close_on_another_runtime_keeps_that_runtimes_locals() {
+    let keep = Arc::new(Mutex::new(None));
     let runtime_a = auto(1, 4);
     let runtime_b = auto(1, 4);
     let seed_a = runtime_a.create_context();
@@ -1132,6 +1136,7 @@ fn close_on_another_runtime_keeps_that_runtimes_locals() {
             let a_send = Arc::clone(&a_send);
             let b_dropped = Arc::clone(&b_dropped);
             let b_at = Arc::clone(&b_at);
+            let keep = Arc::clone(&keep);
             let b_id = Arc::clone(&b_id);
             let b_reactor = Arc::clone(&b_reactor);
             let go_close = Arc::clone(&go_close);
@@ -1139,6 +1144,7 @@ fn close_on_another_runtime_keeps_that_runtimes_locals() {
             let b_done = Arc::clone(&b_done);
             move || {
                 let context = Context::create_on_reactor().unwrap();
+                *keep.lock().unwrap() = Some(context.send());
                 let body = context.clone();
                 context
                     .run_on_context(move || {
@@ -1952,12 +1958,14 @@ fn panicked_reactor_rejects_submission_and_shutdown() {
     assert_eq!(context.spawn(async {}), Err(RuntimeError::Failed));
     assert_eq!(
         runtime.shutdown(Duration::from_secs(2)),
-        Err(RuntimeError::Failed)
+        Ok(ShutdownOutcome::StoppedWithFailures)
     );
     let reports = runtime.panic_reports();
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].context_id, 0);
     assert!(reports[0].message.contains("reactor-bomb"));
+    assert_eq!(runtime.join(), Ok(ShutdownOutcome::StoppedWithFailures));
+    assert_eq!(runtime.reactors_alive(), 0);
 }
 
 trait HasLocals {}
@@ -2035,4 +2043,106 @@ impl Future for Reply {
             .store(this.probe.try_lock().is_ok(), Ordering::SeqCst);
         Poll::Pending
     }
+}
+
+#[test]
+fn fire_and_forget_panic_is_reported() {
+    let runtime = auto(1, 4);
+    runtime
+        .create_context()
+        .spawn(async {
+            panic!("fire-and-forget");
+        })
+        .unwrap();
+    drive_until(&runtime, || runtime.permits_in_use() == 0);
+    let reports = runtime.panic_reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].message, "fire-and-forget");
+}
+
+#[test]
+fn panic_reports_are_bounded_ordered_and_drainable() {
+    let runtime = Builder::new().panic_report_capacity(2).build().unwrap();
+    for message in ["first", "second", "third"] {
+        runtime
+            .create_context()
+            .spawn(async move {
+                panic!("{message}");
+            })
+            .unwrap();
+        drive_until(&runtime, || runtime.permits_in_use() == 0);
+    }
+    assert_eq!(runtime.dropped_panic_reports(), 1);
+    let reports = runtime.take_panic_reports();
+    assert_eq!(
+        reports
+            .iter()
+            .map(|r| r.message.as_str())
+            .collect::<Vec<_>>(),
+        ["second", "third"]
+    );
+    assert!(runtime.panic_reports().is_empty());
+    assert_eq!(runtime.dropped_panic_reports(), 1);
+}
+
+#[test]
+fn zero_panic_report_capacity_counts_every_report() {
+    let runtime = Builder::new().panic_report_capacity(0).build().unwrap();
+    runtime
+        .create_context()
+        .spawn(async {
+            panic!("discard-visible");
+        })
+        .unwrap();
+    drive_until(&runtime, || runtime.permits_in_use() == 0);
+    assert!(runtime.panic_reports().is_empty());
+    assert_eq!(runtime.dropped_panic_reports(), 1);
+}
+
+#[test]
+fn local_destructor_has_owner_context_and_cannot_recreate_locals() {
+    struct Probe {
+        context: Context,
+        observed: Arc<AtomicBool>,
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let correct = current_context_id() == Some(self.context.id());
+            let denied = matches!(
+                self.context.with_locals(|map| map.insert(1u32)),
+                Err(RuntimeError::Closed)
+            );
+            let rejected = self.context.execute(|| {}) == Err(RuntimeError::Closed);
+            self.observed
+                .store(correct && denied && rejected, Ordering::SeqCst);
+        }
+    }
+    let runtime = auto(1, 4);
+    let seed = runtime.create_context();
+    let observed = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    seed.run_on_context({
+        let observed = Arc::clone(&observed);
+        move || {
+            let context = Context::create_on_reactor().unwrap();
+            let body = context.clone();
+            context
+                .execute(move || {
+                    let probe = Probe {
+                        context: body.clone(),
+                        observed,
+                    };
+                    body.with_locals(|map| map.insert(probe)).unwrap();
+                    tx.send(body.send()).unwrap();
+                })
+                .unwrap();
+        }
+    })
+    .unwrap();
+    rx.recv_timeout(Duration::from_secs(2))
+        .unwrap()
+        .close()
+        .unwrap();
+    drive_until(&runtime, || observed.load(Ordering::SeqCst));
+    assert!(runtime.panic_reports().is_empty());
 }

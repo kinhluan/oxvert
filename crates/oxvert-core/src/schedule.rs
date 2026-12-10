@@ -74,9 +74,10 @@ struct State {
     started: usize,
     thread_ids: Vec<Option<ThreadId>>,
     joins: Vec<std::thread::JoinHandle<()>>,
-    /// Panics whose context state was already gone, plus reactor-thread failures.
+    /// Runtime-owned bounded history, including fire-and-forget and thread panics.
     /// A thread failure uses context id 0.
-    detached_panics: Vec<(u64, PanicReport)>,
+    detached_panics: VecDeque<(u64, PanicReport)>,
+    dropped_reports: u64,
     #[cfg(test)]
     last_restore: Option<Option<u64>>,
     /// Current context observed while dropping context maps at reactor exit.
@@ -86,7 +87,7 @@ struct State {
     events: Vec<SchedEvent>,
 }
 
-/// One context's closed flag, in-flight unit count, and panic reports.
+/// One context's closed bit and in-flight unit count, updated atomically together.
 ///
 /// Handles and admitted units share this state. It is dropped when the last
 /// handle and the last in-flight unit are gone. Dropping a handle does not
@@ -94,9 +95,7 @@ struct State {
 pub(crate) struct ContextState {
     pub(crate) id: u64,
     pub(crate) reactor: usize,
-    closed: AtomicBool,
-    units: AtomicUsize,
-    panics: Mutex<Vec<(u64, PanicReport)>>,
+    lifecycle: AtomicUsize,
     shared: Weak<Shared>,
 }
 
@@ -105,61 +104,41 @@ impl ContextState {
         Self {
             id,
             reactor,
-            closed: AtomicBool::new(false),
-            units: AtomicUsize::new(0),
-            panics: Mutex::new(Vec::new()),
+            lifecycle: AtomicUsize::new(0),
             shared,
         }
     }
 
+    const CLOSED: usize = 1usize << (usize::BITS - 1);
+    const COUNT: usize = Self::CLOSED - 1;
+
     pub(crate) fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
+        self.lifecycle.load(Ordering::Acquire) & Self::CLOSED != 0
     }
 
-    /// Reserves one in-flight unit. `Err(true)` means the reservation was rolled
-    /// back and this context is closed with no units left, so its locals can go.
     fn begin_unit(&self) -> Result<(), bool> {
-        if self.is_closed() {
-            return Err(false);
-        }
-        self.units.fetch_add(1, Ordering::AcqRel);
-        if self.is_closed() {
-            return Err(self.end_unit());
-        }
-        Ok(())
+        self.lifecycle
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+                if value & Self::CLOSED != 0 || value & Self::COUNT == Self::COUNT {
+                    None
+                } else {
+                    Some(value + 1)
+                }
+            })
+            .map(|_| ())
+            .map_err(|_| false)
     }
 
-    /// Ends one unit. The caller must have begun it. Returns whether locals
-    /// should be dropped now.
     fn end_unit(&self) -> bool {
-        let previous = self.units.fetch_sub(1, Ordering::AcqRel);
-        debug_assert!(previous > 0);
-        self.is_closed() && previous == 1
+        let previous = self.lifecycle.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(previous & Self::COUNT > 0);
+        previous & Self::CLOSED != 0 && previous & Self::COUNT == 1
     }
 
     fn report_panic(&self, message: String) {
-        let seq = self
-            .shared
-            .upgrade()
-            .map(|shared| shared.next_panic.fetch_add(1, Ordering::Relaxed))
-            .unwrap_or(0);
-        self.panics
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .push((
-                seq,
-                PanicReport {
-                    context_id: self.id,
-                    message,
-                },
-            ));
-    }
-
-    fn panic_list(&self) -> Vec<(u64, PanicReport)> {
-        self.panics
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
+        if let Some(shared) = self.shared.upgrade() {
+            shared.push_detached(self.id, message);
+        }
     }
 }
 
@@ -167,6 +146,7 @@ impl Drop for ContextState {
     fn drop(&mut self) {
         if let Some(shared) = self.shared.upgrade() {
             shared.registry().remove(&self.id);
+            shared.clear_or_queue(self.reactor, self.id);
         }
     }
 }
@@ -318,6 +298,7 @@ fn run_in_context<T>(
 pub(crate) struct Shared {
     reactor_count: usize,
     capacity: usize,
+    report_capacity: usize,
     fail_at: Option<usize>,
     next_context: AtomicU64,
     next_rr: AtomicUsize,
@@ -348,7 +329,12 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    pub(crate) fn new(reactor_count: usize, capacity: usize, fail_at: Option<usize>) -> Arc<Self> {
+    pub(crate) fn new(
+        reactor_count: usize,
+        capacity: usize,
+        report_capacity: usize,
+        fail_at: Option<usize>,
+    ) -> Arc<Self> {
         let slots = (0..reactor_count)
             .map(|_| Mutex::new(Slot::new()))
             .collect();
@@ -358,6 +344,7 @@ impl Shared {
         Arc::new(Self {
             reactor_count,
             capacity,
+            report_capacity,
             fail_at,
             next_context: AtomicU64::new(1),
             next_rr: AtomicUsize::new(0),
@@ -383,7 +370,8 @@ impl Shared {
                 started: 0,
                 thread_ids: vec![None; reactor_count],
                 joins: Vec::new(),
-                detached_panics: Vec::new(),
+                detached_panics: VecDeque::new(),
+                dropped_reports: 0,
                 #[cfg(test)]
                 last_restore: None,
                 #[cfg(test)]
@@ -602,27 +590,23 @@ impl Shared {
     }
 
     pub(crate) fn panic_reports(&self) -> Vec<PanicReport> {
-        let states = {
-            let mut registry = self.registry();
-            let mut dead = Vec::new();
-            let mut alive = Vec::new();
-            for (id, weak) in registry.iter() {
-                match weak.upgrade() {
-                    Some(state) => alive.push(state),
-                    None => dead.push(*id),
-                }
-            }
-            for id in dead {
-                registry.remove(&id);
-            }
-            alive
-        };
-        let mut reports = self.lock().detached_panics.clone();
-        for state in states {
-            reports.extend(state.panic_list());
-        }
-        reports.sort_by_key(|(seq, _)| *seq);
-        reports.into_iter().map(|(_, report)| report).collect()
+        self.lock()
+            .detached_panics
+            .iter()
+            .map(|(_, report)| report.clone())
+            .collect()
+    }
+
+    pub(crate) fn take_panic_reports(&self) -> Vec<PanicReport> {
+        self.lock()
+            .detached_panics
+            .drain(..)
+            .map(|(_, report)| report)
+            .collect()
+    }
+
+    pub(crate) fn dropped_panic_reports(&self) -> u64 {
+        self.lock().dropped_reports
     }
 
     #[cfg(test)]
@@ -760,7 +744,7 @@ impl Shared {
     fn drain(self: &Arc<Self>, reactor: usize) -> usize {
         let mut spawned = 0;
         while let Some(install) = self.take_next(reactor) {
-            self.spawn_one(reactor, install);
+            self.spawn_one(install);
             spawned += 1;
         }
         spawned
@@ -783,7 +767,7 @@ impl Shared {
         }
     }
 
-    fn spawn_one(self: &Arc<Self>, _reactor: usize, install: Install) {
+    fn spawn_one(self: &Arc<Self>, install: Install) {
         let (task_id, state, body) = match install {
             Install::Send(job) => (job.task_id, job.state, send_body(job.body)),
             Install::Local(job) => (job.task_id, job.state, local_body(job.body)),
@@ -873,10 +857,13 @@ impl Shared {
         if self.stop.load(Ordering::Acquire) {
             return Err(RuntimeError::Rejected);
         }
-        if state.closed.swap(true, Ordering::AcqRel) {
+        let previous = state
+            .lifecycle
+            .fetch_or(ContextState::CLOSED, Ordering::AcqRel);
+        if previous & ContextState::CLOSED != 0 {
             return Ok(());
         }
-        if state.units.load(Ordering::Acquire) == 0 {
+        if previous & ContextState::COUNT == 0 {
             self.clear_or_queue(state.reactor, state.id);
         }
         Ok(())
@@ -954,7 +941,12 @@ impl Shared {
     }
 
     fn stopped(&self) -> Result<ShutdownOutcome, RuntimeError> {
-        self.join_handles().map(|()| ShutdownOutcome::Stopped)
+        let result = self.join_handles();
+        Ok(if result.is_err() {
+            ShutdownOutcome::StoppedWithFailures
+        } else {
+            ShutdownOutcome::Stopped
+        })
     }
 
     pub(crate) fn join_handles(&self) -> Result<(), RuntimeError> {
@@ -1005,6 +997,15 @@ impl Shared {
 
     /// Drops one context map. A panicking value is reported and the remaining values still drop.
     pub(crate) fn drop_locals(&self, id: u64, map: LocalMap) {
+        let previous = tls::replace_current(Some(id));
+        let _restore = RestoreCurrent(previous);
+        let _cleanup = tls::begin_cleanup(id);
+        let context_state = { self.registry().get(&id).and_then(Weak::upgrade) };
+        if let Some(state) = context_state {
+            state
+                .lifecycle
+                .fetch_or(ContextState::CLOSED, Ordering::AcqRel);
+        }
         for value in map.into_values() {
             let dropped = panic::catch_unwind(AssertUnwindSafe(|| drop(value)));
             if let Err(payload) = dropped {
@@ -1021,20 +1022,21 @@ impl Shared {
     }
 
     fn report_local_panic(&self, id: u64, message: String) {
-        let state = {
-            let registry = self.registry();
-            registry.get(&id).and_then(|weak| weak.upgrade())
-        };
-        if let Some(state) = state {
-            state.report_panic(message);
-            return;
-        }
         self.push_detached(id, message);
     }
 
     fn push_detached(&self, context_id: u64, message: String) {
+        let mut state = self.lock();
         let seq = self.next_panic.fetch_add(1, Ordering::Relaxed);
-        self.lock().detached_panics.push((
+        if self.report_capacity == 0 {
+            state.dropped_reports += 1;
+            return;
+        }
+        if state.detached_panics.len() == self.report_capacity {
+            state.detached_panics.pop_front();
+            state.dropped_reports += 1;
+        }
+        state.detached_panics.push_back((
             seq,
             PanicReport {
                 context_id,
@@ -1066,5 +1068,48 @@ fn local_body(body: LocalBody) -> TaskBody {
     match body {
         LocalBody::Future(future) => TaskBody::Future(future),
         LocalBody::Callback(callback) => TaskBody::Callback(Some(callback)),
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_race_tests {
+    use super::*;
+
+    #[test]
+    fn close_and_admit_have_one_linearization_order() {
+        // Hold any admitted unit until close has taken its atomic snapshot.
+        // A close that observes zero must exclude the concurrent admission;
+        // otherwise cleanup must wait for end_unit.
+        for _ in 0..128 {
+            let shared = Shared::new(1, 1, 1, None);
+            let state = shared.open_context(None);
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let admit_state = Arc::clone(&state);
+            let admit_barrier = Arc::clone(&barrier);
+            let admit = std::thread::spawn(move || {
+                let accepted = admit_state.begin_unit().is_ok();
+                admit_barrier.wait();
+                if accepted {
+                    assert!(admit_state.end_unit());
+                }
+                accepted
+            });
+            let close_state = Arc::clone(&state);
+            let close = std::thread::spawn(move || {
+                let snapshot = close_state
+                    .lifecycle
+                    .fetch_or(ContextState::CLOSED, Ordering::AcqRel);
+                barrier.wait();
+                snapshot & ContextState::COUNT
+            });
+            let accepted = admit.join().unwrap();
+            let counted = close.join().unwrap();
+            assert_eq!(counted, usize::from(accepted));
+            assert!(state.begin_unit().is_err());
+            assert_eq!(
+                state.lifecycle.load(Ordering::Acquire),
+                ContextState::CLOSED
+            );
+        }
     }
 }
