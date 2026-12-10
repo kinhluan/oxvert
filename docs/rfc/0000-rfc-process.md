@@ -55,8 +55,15 @@ Who may accept or reject:
 
 - The reviewer is a person who can push the default branch.
 - This repository has no MAINTAINERS file. Until that file exists and names the reviewers, the reviewer is the GitHub owner of `kinhluan/oxvert`.
-- The author of an RFC does not accept that RFC.
+- The author of an RFC does not accept that RFC, except in the solo-maintainer case below.
 - An agent note, a commit message, or a pull-request comment does not by itself set Accepted or Rejected.
+
+Solo maintainer:
+
+- When only one person can push the default branch, that person may accept or reject an RFC after a technical review is written down. The technical review may be written by an agent.
+- The written review is not the decision. The person who can push the default branch makes the decision, and the review record names that person's login.
+- This case adds no second reviewer and requires no MAINTAINERS file.
+- The recording rules in the next section still apply. The reviewed commit already exists. The commit that adds the row does not change normative sections. The row does not contain that commit's hash.
 
 Where the decision is recorded:
 
@@ -97,7 +104,7 @@ None for this draft.
 - A published ID is not reused for a different subject.
 - Acceptance requires a matching review record and dependencies that are Accepted or Implemented.
 - The review record names the commit that was reviewed and a pull-request or issue id. It does not name the hash of the commit that contains the record.
-- The author of an RFC does not accept it. An agent note does not accept it.
+- The author of an RFC does not accept it, except when that author is the only person who can push the default branch and a technical review is already written down. An agent note does not by itself accept it.
 
 ## Concurrency, ownership and failure modes
 
@@ -129,13 +136,15 @@ None for this draft.
 
 ## Unresolved questions
 
-None for this draft. The missing MAINTAINERS file is the current acceptor rule above, not an open status edge.
+None for this draft. The missing MAINTAINERS file is the acceptor rule above. The solo-maintainer case covers the period with one person who can push the default branch. It is not an open status edge.
 
 ## Review record
 
 | Date | Login | Decision | Reviewed commit | Pull request |
 |---|---|---|---|---|
 | 2026-12-10 | kinhluan | Accepted | 1a67932ea517dc4a91a684b4e9c79217f4a5ab69 | https://github.com/kinhluan/oxvert/pull/1 |
+
+The row above records the review of commit `1a67932ea517dc4a91a684b4e9c79217f4a5ab69`. Normative edits after that commit are not covered by that row.
 
 ## References
 

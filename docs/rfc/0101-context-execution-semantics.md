@@ -99,13 +99,13 @@ A later `duplicate` operation must create a new context id and a new store. Dupl
 
 ### Scheduling order
 
-The only FIFO commitment is the order in which submissions are taken from the admission queue defined in RFC-0100. The reactor takes those submissions in enqueue order.
+The only FIFO commitment is the order in which the wrapper passes submissions from the admission queue to `spawn_local`. RFC-0100 defines that queue. The wrapper keeps that order. It does not own the order of later polls.
 
-A later poll of a task that is already live is not part of that FIFO. The task is scheduled when it is woken, on the ready queue from RFC-0100. A new submission still sitting in the admission queue does not determine when that later poll runs.
+A later poll of a task that is already live is a Tokio wake. The wrapper calls the task's `Waker` and stores no ready queue of its own. A new submission still sitting in the admission queue has not been passed to `spawn_local` and has no waker yet.
 
-Ordering between the two queues is the scheduling turn in RFC-0100. The ready pass polls each task that was already ready at most once. A wake during that pass, including a task that wakes itself, waits for a later turn. The admission pass then takes at most one waiting submission and spawns it. A task that was already ready is therefore polled once before that submission is taken and spawned, and it is not polled a second time before the spawn. Spawn is not the new task's first poll. The next turn may poll the self-waking task before it polls the task just spawned. This proposal does not order two tasks inside one ready snapshot. A self-wake cannot postpone the spawn without a bound.
+RFC-0100 defines no scheduling turn. A task that wakes itself may be polled again before the wrapper passes the next submission to `spawn_local`, and again before that new task's first poll. When every poll returns, a task Tokio has already queued still runs. A poll that does not return keeps the reactor thread. This RFC states no numeric bound. The observation that supports the condition is in RFC-0100.
 
-Inline `execute` of the current context runs inside the current unit, before the reactor takes another admission item or another ready task. `run_on_context` does not.
+Inline `execute` of the current context runs inside the current poll, before that poll returns to Tokio. `run_on_context` enqueues and does not run inside the call.
 
 These names are proposal labels. They are not a committed signature.
 
@@ -117,7 +117,7 @@ No signature is committed. A later accepted revision chooses the type names and 
 
 ## Normative semantics and invariants
 
-These apply if the proposal is accepted. They are not implemented.
+These are the normative rules. An owned ready queue is stricter than these rules and is not required here. This RFC stays Accepted.
 
 - Two units of one context do not run at the same time. A unit is the outermost poll or synchronous callback the reactor dispatches. An inline callback is part of that unit. The unit ends when the outermost call returns to the reactor, or when a panic is caught at that boundary.
 - Reaching `.await` does not end the unit. `Poll::Ready` from the awaited future continues the same poll. `Poll::Pending` makes the outer poll return, and that return ends the unit.
@@ -127,7 +127,7 @@ These apply if the proposal is accepted. They are not implemented.
 - The `Send` handle's only effect is to enqueue work for its context id. It cannot read or write locals.
 - `run_on_context` does not run its callback inside the caller's unit.
 - Inline `execute` runs inside the caller's unit only when its context id is already current. That callback does not `.await`.
-- Submissions leave the admission queue in enqueue order. A later poll of an already live task is scheduled by its wake, not by that submission order. One scheduling turn polls each already-ready task at most once, then takes at most one admission-queue submission and spawns it. Spawn is not that task's first poll. A self-wake does not add a poll inside that turn.
+- The wrapper passes submissions to `spawn_local` in enqueue order. A later poll of an already live task is a Tokio wake. A self-wake may run again before the next `spawn_local` and before the new task's first poll. This RFC requires neither event to wait for the other.
 - Same-context request/reply completes without a context-wide lock held when the sender's poll returns `Poll::Pending`, provided the consumer replies.
 
 ## Concurrency, ownership and failure modes
@@ -154,12 +154,12 @@ Context-local state of A is not readable while the current context is B, and it 
 
 - The whole asynchronous task as the serialization unit, so one task runs to completion and `.await` does not interleave. Not the proposal. Rust futures await, and the concept asks for an explicit interleaving rule. A review can still choose the coarser unit.
 - Never running inline. Every `execute` enqueues. Fairness is simpler, and the rule diverges from `ContextBase.execute`.
-- Letting a task that wakes itself run again before the next admission take. Not the proposal. That task could postpone a submission without a bound. The turn polls it at most once first.
+- A scheduling turn that polls each already-ready task at most once and then takes one admission item, so a self-wake waits for that take. That turn needs OxVert to own the ready queue. RFC-0001 excludes a custom async runtime, and the Tokio 1.54.1 `LocalSet` spike did not provide the turn. It is not the rule.
 - A `Send` context that locks the local store. Not the proposal. Access follows the current context id, checked on the `!Send` handle. A guard held while the poll returns `Poll::Pending` would block the consumer that needs the same context.
 
 ## Conformance tests and benchmarks
 
-The following tests are specified and not implemented. This change adds no Rust test for them.
+The names below are the contract. A test that requires the earlier scheduling turn is not part of this contract.
 
 - `synchronous_units_do_not_overlap`: two tasks on one context never have their polls running together.
 - `await_ready_stays_in_the_same_poll`: task A awaits a future that returns `Poll::Ready`, then sets a flag. Task B on the same context is already eligible to run. B does not run between the start of A's poll and that flag.
@@ -169,16 +169,15 @@ The following tests are specified and not implemented. This change adds no Rust 
 - `handle_of_a_inside_b_cannot_read_a_locals`: during B's callback, `Context` for A returns `WrongContext` and does not read A's store.
 - `inline_reentry_restores_current`: inline `execute` of the current context sees that same id. The nested callback does not start a unit, and the id is unchanged when the nested callback returns. The caller's unit continues until the outermost call returns to the reactor. When that outer call returns, that id is no longer current.
 - `send_handle_enqueues_to_its_context_id`: `ContextSend` for A, used while B is current, later runs on A's reactor with current id A.
-- `admission_order_is_fifo`: three submissions, with no other task already ready before the first take, are taken in enqueue order. The first poll of each happens on a later turn than the turn that spawned it. Those first polls occur in enqueue order only in this setup. This test does not order a newly spawned task ahead of a task that was already ready.
-- `wake_is_not_ordered_behind_a_new_submission`: a live task is already on the ready queue while a new submission sits in the admission queue. The ready pass polls that task once before the admission pass takes the submission and spawns it. The new task is not polled in that same turn.
-- `self_wake_does_not_postpone_admission`: a live task wakes itself from every poll, and a submission is already waiting. The task is polled once. The submission is taken from the admission queue and spawned before that task is polled again. The test does not require the new task's first poll to happen before that second poll.
+- `admission_order_is_fifo`: three submissions, accepted while no earlier submission is still waiting, are passed to `spawn_local` in enqueue order. The test does not require their first polls to occur in that order, or on a later turn.
+- `self_wake_still_lets_a_later_task_run`: a live task returns `Poll::Pending` and wakes itself, and another submission is then passed to `spawn_local`. Both tasks finish when every poll returns. The test requires no maximum poll count, and it does not require the new task's first poll before the self-waking task's next poll.
 - `send_handle_cannot_touch_locals`: the `Send` handle has no locals operation.
 - `run_on_context_runs_after_the_caller_returns`: a nested `run_on_context` does not run before the caller's unit returns.
 - `execute_on_current_context_can_run_inline`: a nested synchronous `execute` of the current context runs before the caller returns.
 - `execute_of_another_context_does_not_run_inline`: `execute` of a different context id on the same reactor does not run before the caller returns.
 - `same_context_request_reply_completes`: a consumer on the same context replies, and the sender's later poll runs, with no context-wide lock held when the sender's poll returned `Poll::Pending`.
 
-Landing these tests is M0 work, and only after this RFC and RFC-0100 are Accepted.
+`admission_order_is_fifo` checks handoff order only. `self_wake_still_lets_a_later_task_run` is the progress test. `wake_is_not_ordered_behind_a_new_submission` and `self_wake_does_not_postpone_admission` are not this contract.
 
 ## Migration / compatibility
 
@@ -197,6 +196,8 @@ Technical follow-up: [2026-12-10 agent review](../reviews/2026-12-10-m0-proposal
 | Date | Login | Decision | Reviewed commit | Pull request |
 |---|---|---|---|---|
 | 2026-12-10 | kinhluan | Accepted | 1a67932ea517dc4a91a684b4e9c79217f4a5ab69 | https://github.com/kinhluan/oxvert/pull/1 |
+
+The row above records the review of commit `1a67932ea517dc4a91a684b4e9c79217f4a5ab69`. Normative edits after that commit are not covered by that row.
 
 ## References
 

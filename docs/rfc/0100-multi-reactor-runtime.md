@@ -22,8 +22,8 @@ Goals:
 
 - Propose one reactor for the life of a context.
 - Propose round-robin only for a context created off a reactor.
-- Propose admission permits that bound live tasks, and a ready queue that keeps a wake when admission is full.
-- Propose a bounded scheduling turn: each task already on the ready queue is polled at most once, then at most one admission-queue submission is taken. A self-wake does not extend that turn.
+- Propose admission permits that bound live tasks and submissions not yet passed to the reactor's `LocalSet`. A full admission returns a typed error and stores nothing.
+- Propose that a wake is the Tokio `Waker` of a task that already holds a permit. Tokio schedules that wake, including a wake from another thread. Repeated wakes are Tokio's task state. The reactor keeps no ready queue and no dedupe flag of its own.
 - Propose shutdown that stops admission and waits only until a caller-supplied deadline, without treating a timeout as an exited thread. The runtime owner lives on the creating thread. A task holds a submit handle. Dropping the owner requests that stop, then joins from the creating thread, even when shutdown was never called. It does not detach a reactor thread.
 - Propose panic behavior for unwind and for abort: the panicked task is retired, its permit returns, and the current context is restored.
 - Name the Tokio features a later accepted revision would enable.
@@ -66,26 +66,41 @@ Tokio features this proposal would enable, and only these: `rt` and `sync`. It w
 
 Round-robin is a deliberate divergence from `stickyEventLoop()`. Alternatives remain listed below so a review can choose a different rule.
 
-### Admission, live tasks, and the ready queue
+### Admission and wakes
 
-One bounded queue of not-yet-spawned work does not bound tasks that have already been spawned. The runtime keeps three distinct counts.
+One bounded queue of not-yet-spawned work does not bound tasks that have already been spawned. The runtime keeps two counts.
 
-- An **admission permit** is required to create a task. The number of permits is the capacity. The capacity is an unresolved number. A submission that cannot take a permit returns a typed error to the submitter and is not stored. The submitter does not wait.
-- The **admission queue** holds submissions that already hold a permit and have not been spawned. The reactor takes them in enqueue order. Spawning one does not return its permit.
-- A **live task** is a spawned task that has not finished and has not been dropped. It still holds its permit. Live tasks plus submissions still in the admission queue are at most the capacity. Moving the whole admission queue onto a `LocalSet` cannot grow the live set past that capacity.
-- The **ready queue** holds live tasks that must be polled: a task just spawned, or a live task whose waker ran. A task is on this queue at most once. This queue is not an admission limit.
+- An **admission permit** is required to create a task. The number of permits is the capacity. The capacity is an unresolved number. A submission that cannot take a permit returns a typed error to the submitter and is not stored. The submitter does not wait. The reactor does not call `spawn_local` for that submission.
+- The **admission queue** holds submissions that already hold a permit and have not been passed to `spawn_local`. The wrapper passes them to `spawn_local` in enqueue order. That call spawns the task. It is not a poll. Live tasks plus submissions still in the admission queue are at most the capacity.
+- A **live task** is a task `spawn_local` has taken that has not finished and has not been dropped. It still holds its permit.
 
-A **scheduling turn** bounds how the reactor mixes the two queues. The reactor does not keep polling a task that wakes itself while a submission is waiting.
+On the reactor thread, the wrapper calls `spawn_local` before the submitting call returns. Off the reactor thread, the wrapper sends the submission to that reactor and wakes the reactor through Tokio. `spawn_local` runs when the reactor drains that send. The wrapper owns this admission queue. Tokio owns the queue of tasks waiting to be polled.
 
-- The ready pass snapshots the tasks on the ready queue at the start of the turn. It polls each snapshotted task at most once. A wake recorded during the pass, including a task that wakes itself from its poll, stays on the ready queue and is not polled again in this pass.
-- The admission pass then takes at most one submission, in enqueue order, and spawns it. Spawn puts that task on the ready queue. It is not the task's first poll. The task is not polled until a later turn. A later turn may poll a task that was already ready before it polls the task just spawned. Order inside one ready snapshot is not a commitment.
-- If the snapshot is empty, the turn is still allowed to take that one submission. If the admission queue is empty, the turn ends after the ready pass.
+A wake is the `Waker` Tokio passed into the poll of a live task. The wrapper calls that waker. It does not store the wake on a queue of its own, and it does not deduplicate it. A full admission state does not reject that wake and does not drop it. A wake is not a new submission and does not take a second permit. A submission still in the admission queue has no waker yet. `spawn_local` is what schedules its first poll.
 
-The ready pass is finite: it polls at most the tasks that were already ready, and that number is at most the permit capacity. A waiting submission is therefore taken on the same turn, after that pass, and is not postponed without bound by a task that wakes itself. RFC-0101 uses this turn for its ordering tests.
+A permit returns when the task's poll returns `Poll::Ready`, when the task is dropped, or when the wrapper retires the task after a panic. It does not return when the task moves from the admission queue to the live set, and it does not return when a poll returns `Poll::Pending`.
 
-A permit returns when the task's poll returns `Poll::Ready`, or when the task is dropped. It does not return when the task moves from the admission queue to the live set, and it does not return when a poll returns `Poll::Pending`.
+### Poll order
 
-A wake of a task that already holds a permit is recorded on the ready queue. A full admission state does not reject that wake and does not drop it. A wake that arrives while the submission is still in the admission queue is remembered and the task is polled after it is spawned. A wake is not a new submission and does not take a second permit.
+The reactor defines no scheduling turn. It does not snapshot a ready set, it does not cap a task at one poll before the next `spawn_local`, and it does not take one admission item per pass. RFC-0001 excludes a custom async runtime. A private ready queue would be that runtime.
+
+Poll order among tasks Tokio has already spawned belongs to Tokio. A task that returns `Poll::Pending` and wakes itself may be polled again before a task spawned later, and it may be polled again before the drain that calls `spawn_local` for a submission still in the admission queue.
+
+Progress has two conditions.
+
+- A poll, a synchronous callback, or a task `Drop` that does not return keeps the reactor thread. No other task on that reactor runs.
+- When every poll returns, a task that Tokio has already queued still gets polled. The wrapper adds no numeric fairness bound of its own. The counts below are one observation of Tokio 1.54.1. They are not an OxVert limit. A later Tokio release can change them.
+
+Observed on rustc 1.99.1 (`58cf8f9c3`, 2026-10-13), Tokio 1.54.1, one current-thread runtime and one `LocalSet`, features `rt` and `sync` only. The program is [`experiments/localset-spike`](../../experiments/localset-spike/README.md). It is excluded from the product workspace. The run recorded there is the source of the counts below.
+
+- A peer that awaited `yield_now` resumed after 61 polls of a self-waking task, on each of five yields. In that Tokio source, `LocalSet` polls at most 61 tasks per tick.
+- A task blocked on `Notify`, woken by `notify_one` from another OS thread, resumed after 7, 20, 37, 22, 13, 25, 6, and 14 further polls of the self-waking task. The gap is the polls observed between the waking thread's sample and the waiting task's resume. It is not one number.
+- Two tasks passed to `spawn_local` during one poll, the first of them self-waking, produced the second task's first poll after one poll of the first.
+- A driver that spawned the self-waking task, awaited `yield_now`, and only then spawned the second task produced that second task's first poll after 62 polls of the first.
+- A `Waker` cloned on the reactor thread and called from another OS thread caused one further poll (`polls=2`).
+- A wrapper future set the current context id for the poll, restored the previous id before returning to `LocalSet`, held its permit across `Poll::Pending`, released it on `Poll::Ready` and on a caught panic, and rejected a second admission while the permit was held. After the caught panic, a later task ran.
+
+The promise those runs support is conditional. Queued work progressed while every poll returned. A self-wake was polled again before a submission that had not yet reached `spawn_local`. This RFC promises bounded admission, FIFO handoff into `spawn_local`, and retention of a live task's Tokio waker. It promises no ordering between that handoff and the self-waking task's next poll.
 
 The reject outcome for a new submission follows the worker-pool evidence that a rejected execution fails the caller. It does not import that exception type.
 
@@ -136,7 +151,7 @@ This is the RFC-0006 proposal until that RFC is split into its own file.
 
 When the process allows unwind, the reactor wraps each outermost poll or callback in `catch_unwind`, as RFC-0101 defines that outermost call. If the call panics, the reactor reports the panic on the context that was current for that unit, then applies all of the following before it runs another task:
 
-- The task is removed from the live set and from the ready queue.
+- The task is retired. The wrapper returns from the caught poll and drops that task, so Tokio does not poll it again.
 - The task is not polled again.
 - Its admission permit returns.
 - The current context is restored to the value from before that unit was entered, including none. RFC-0101 states the same restore for a normal return.
@@ -155,14 +170,14 @@ No signature is committed. The builder sketch in the concept is not an API of th
 
 ## Normative semantics and invariants
 
-These apply if the proposal is accepted. They are not implemented.
+These are the normative rules. An owned ready queue is stricter than these rules and is not required here. This RFC stays Accepted.
 
 - A live context has one reactor, chosen at creation, and that choice does not change. The context also has an id, defined in RFC-0101. The reactor id is not that id.
 - The synchronous part of a task for that context runs only on that reactor's thread. What ends the synchronous part is RFC-0101.
-- Submissions in the admission queue plus live tasks are at most the permit capacity. A rejected submission is not stored and holds no permit.
-- Spawning a submission does not return its permit. The permit returns when the task finishes or is dropped.
-- A wake of a task that holds a permit is kept until that task is polled or dropped. A full admission state does not drop the wake.
-- One scheduling turn polls each task that was already ready at most once, then takes at most one admission-queue submission and spawns it. Spawn is not that task's first poll. A wake during that ready pass does not add another poll before the admission take.
+- Submissions in the admission queue plus live tasks are at most the permit capacity. A rejected submission is not stored, holds no permit, and is not passed to `spawn_local`.
+- Passing a submission to `spawn_local` does not return its permit. The permit returns when the task finishes, is dropped, or is retired after a panic.
+- A wake of a live task is that task's Tokio `Waker`. The wrapper keeps no ready queue. A full admission state does not drop that waker.
+- The wrapper passes admitted submissions to `spawn_local` in enqueue order. On the reactor thread it does so before the submitting call returns. Poll order after `spawn_local` belongs to Tokio. A self-wake may be polled again before a later submission is spawned or polled. This RFC defines no scheduling turn and no numeric fairness bound.
 - The runtime owner is `!Send` and stays on the creating thread. That thread is not a reactor of this runtime. A task holds a submit handle and cannot shutdown, join, or drop the owner.
 - shutdown, join, and `Drop` of the owner run on the creating thread. A shutdown or join invoked on one of this runtime's reactor threads returns a typed error and does not wait.
 - After stop is requested, by shutdown or by `Drop` of the owner, a new submission is rejected. A submit handle that is still alive does not keep the reactor running.
@@ -189,7 +204,7 @@ A cross-thread submission enqueues for one context id on that context's reactor.
 
 ## Resource limits and shutdown
 
-The admission permits bound how many tasks exist. The ready queue does not grant extra permits. One scheduling turn gives every already-ready task at most one poll and then takes at most one admission submission. Spawn is not that submission's first poll. The shutdown wait is bounded by the deadline the owner supplies. A timed-out return does not drop ownership of the thread. Dropping the owner requests stop, then joins from the creating thread and has no deadline of its own. Neither the capacity nor the deadline is chosen in this draft. No numerical resource budget is a CI gate.
+The admission permits bound how many tasks exist. Queueing a wake does not grant a permit. Admitted submissions are passed to `spawn_local` in enqueue order, and Tokio chooses when those tasks are polled. The shutdown wait is bounded by the deadline the owner supplies. A timed-out return does not drop ownership of the thread. Dropping the owner requests stop, then joins from the creating thread and has no deadline of its own. Neither the capacity nor the deadline is chosen in this draft. No numerical resource budget is a CI gate.
 
 ## Compile-time and runtime impact
 
@@ -205,21 +220,21 @@ A panic report must not be dropped on the floor when unwind is enabled. No metri
 - Load-based assignment. Deferred. No load signal is defined.
 - A Tokio multithreaded runtime. Not the proposal. Tasks can move between threads, and the affinity rule would be a convention.
 - An unbounded queue, or waiting forever when the queue is full. Rejected. Silent drop is rejected.
-- Polling a self-waking task again before the admission pass. Rejected. A submission could wait without a bound.
+- A private ready queue that polls each already-ready task once and then takes one admission item. That queue would be a custom async runtime, which RFC-0001 excludes. On Tokio 1.54.1, `LocalSet` polled a self-waking task again before a later submission was spawned. That turn is not the rule.
 - A `Send` owner that a task can drop on its reactor. Rejected. That drop would join the reactor thread to itself.
 - An owner `Drop` that only joins and does not request stop. Rejected. An idle reactor would leave that join waiting.
 - Using the pin's 0 and 10 second shutdown arguments as the OxVert deadline. Rejected. The owner supplies the deadline.
 
 ## Conformance tests and benchmarks
 
-The following tests are specified and not implemented. This change adds no Rust test for them. The workspace tests still only check package names.
+The names below are the contract. A test that requires the earlier scheduling turn is not part of this contract.
 
 - `context_created_on_reactor_stays_there`: a context created on reactor A runs its callback on A.
 - `off_reactor_contexts_use_round_robin`: contexts created off a reactor spread one by one across the configured reactors.
 - `context_does_not_migrate`: after creation, later callbacks stay on the same reactor.
 - `admission_full_rejects_and_keeps_existing`: when every permit is held, another submission returns an error and the held count stays the same.
 - `spawned_tasks_keep_their_permits`: after every admission-queue item has been spawned, a new submission still fails until one live task finishes or is dropped.
-- `wake_is_polled_while_admission_is_full`: a live task is woken while every permit is held. That task is polled. The wake is not rejected.
+- `wake_is_polled_while_admission_is_full`: a live task is woken while every permit is held. Tokio polls that task. The wake is not rejected, and the wrapper does not drop the waker.
 - `permit_returns_when_the_task_finishes`: after a task returns `Poll::Ready`, a submission that the full set would have rejected is accepted.
 - `submit_handle_cannot_shutdown`: the handle held by a task has no shutdown and no join. Dropping that handle leaves the reactor thread running.
 - `shutdown_on_reactor_does_not_wait`: shutdown or join invoked on one of this runtime's reactor threads returns an error. The thread does not wait for itself.
@@ -232,7 +247,7 @@ The following tests are specified and not implemented. This change adds no Rust 
 - `unwind_panic_is_reported_and_reactor_continues`: a panicking poll is reported, that task is not polled again, and a later task on that reactor still runs, when unwind is enabled.
 - `panic_while_full_returns_the_permit_and_restores_context`: every permit is held, and one live task's outermost poll panics. That task is not polled again. A submission that the full set would have rejected is then accepted. The next dispatched callback observes its own context id.
 
-Passing these tests is M0 work, and only after this RFC is Accepted. Benchmarks are RFC-0600. No figure here is a threshold.
+Benchmarks are RFC-0600. No figure here is a threshold.
 
 ## Migration / compatibility
 
@@ -253,6 +268,8 @@ Technical follow-up: [2026-12-10 agent review](../reviews/2026-12-10-m0-proposal
 | Date | Login | Decision | Reviewed commit | Pull request |
 |---|---|---|---|---|
 | 2026-12-10 | kinhluan | Accepted | 1a67932ea517dc4a91a684b4e9c79217f4a5ab69 | https://github.com/kinhluan/oxvert/pull/1 |
+
+The row above records the review of commit `1a67932ea517dc4a91a684b4e9c79217f4a5ab69`. Normative edits after that commit are not covered by that row.
 
 ## References
 

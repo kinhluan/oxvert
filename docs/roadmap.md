@@ -61,7 +61,7 @@ TCP, HTTP, a Vert.x bridge, a distributed bus, production hardening, and Bazel a
 | Reactor assignment | RFC-0100 Accepted: stay on the current reactor, otherwise round-robin |
 | Send / !Send API | RFC-0101 Accepted: a `!Send` local handle and a `Send` enqueue handle |
 | Event bus payload | Typed boundary; erased or encoded core still to benchmark |
-| Queue saturation | RFC-0100 Accepted: admission permits that bound live tasks, and a ready queue that keeps wakes. One turn polls each already-ready task at most once, then takes at most one admission item |
+| Queue saturation | RFC-0100 Accepted: admission permits bound live tasks and submissions not yet spawned. A wake is the task's Tokio `Waker`. Poll order belongs to Tokio |
 | Shutdown | RFC-0100 Accepted: a deadline supplied by the owner on the creating thread. A task holds a submit handle. A timeout still owns the reactor thread. Dropping the owner requests stop, then joins from the creating thread, even when shutdown was never called. The duration is not chosen |
 | Panic isolation | RFC-0100 Accepted: `catch_unwind` when unwind is enabled. The task is retired, its permit returns, and the current context is restored |
 | License | Apache-2.0 approved by the project owner; review third-party obligations before incorporating upstream code |
@@ -94,7 +94,7 @@ The next plan is `M0 reactor and context`. A reviewer has accepted these contrac
 - assigning a context to one reactor for the life of that context
 - the serialization unit: one outermost poll or synchronous callback dispatched by the reactor. An inline callback stays inside that unit. `.await` suspends only when the operand returns `Poll::Pending`
 - a context id distinct from the reactor id, with current-context setup and restore at that outermost boundary, and local access only while that id is current
-- admission permits that bound live tasks, a ready queue that keeps a wake, FIFO only for taking the admission queue, and a bounded turn: each already-ready task is polled at most once, then at most one admission item is taken
+- admission permits, FIFO handoff into `spawn_local`, and Tokio poll order, as RFC-0100 specifies
 - shutdown that rejects new work. The owner lives on the creating thread. A task holds a submit handle and cannot shutdown, join, or drop the owner. A timeout means the owner stopped waiting. The runtime still owns the reactor thread until that thread drops remaining work and exits. Dropping the owner requests that stop, then joins from the creating thread, including when shutdown was never called and a submit handle is still alive. It does not detach the thread. A poll or task `Drop` that does not return is not reported as stopped
 - panic behavior: when unwind is enabled, the panicked task is retired, its permit returns, and the current context is restored. Abort ends the process
 

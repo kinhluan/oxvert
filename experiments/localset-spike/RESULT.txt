@@ -1,0 +1,20 @@
+command: cargo run --offline --quiet
+directory: experiments/localset-spike
+rustc: 1.99.1 (58cf8f9c3 2026-10-13)
+exit: 0
+
+stdout:
+self_wake_then_spawn A:1 B:after-A-polls:1 A:2
+wake_before_spawn_inside_poll A:1 B:after-A-polls:1 A:2
+spawn_then_self_wake B:after-A-polls:0 A:1
+driver_yields_between_spawns driver:spawn-A A:1 A:16 A:32 A:48 driver:after-yield:A:61 B:after-A-polls:62 A:63
+three_spawns_in_order [1, 2, 3]
+remote_wake polls=2 thread_returned=true
+yield_gaps [61, 61, 61, 61, 61]
+a_then_b_same_poll B:after-A-polls:1
+remote_submission_beside_self_wake 77->84 d=7 75->95 d=20 112->149 d=37 104->126 d=22 105->118 d=13 102->127 d=25 120->126 d=6 104->118 d=14
+wrapper during_pending=1 rejected_while_pending=full held_while_pending=1 held_after_ready=0 restored_after_ready=true rejected_while_live=full held_after_panic=0 restored_after_panic=true sibling_context=8 held_after_sibling=0
+
+stderr:
+thread 'main' panicked at src/main.rs:465:9:
+boom
