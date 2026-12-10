@@ -96,9 +96,12 @@ None for this draft.
 
 ## Review record
 
-| Date | Login | Decision | Reviewed commit | Pull request |
+| Date | Login | Decision | Reviewed commit | Pull request or issue |
 |---|---|---|---|---|
 | 2026-12-10 | kinhluan | Accepted | 1a67932ea517dc4a91a684b4e9c79217f4a5ab69 | https://github.com/kinhluan/oxvert/pull/1 |
+| 2026-12-10 | kinhluan | Accepted | 78a5dd48464938fa6a911875be2aaa14e9bd9799 | https://github.com/kinhluan/oxvert/issues/3 |
+
+The `1a67932ea517dc4a91a684b4e9c79217f4a5ab69` row records that commit only. Normative edits after that commit are not covered by that row. The latest row records the review of commit `78a5dd48464938fa6a911875be2aaa14e9bd9799`. The written review is [2026-12-10 Bazel beside Cargo review](../reviews/2026-12-10-bazel-beside-cargo-review.md). That review is not the decision.
 
 ## Unresolved questions
 
