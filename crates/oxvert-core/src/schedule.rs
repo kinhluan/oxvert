@@ -30,6 +30,7 @@ pub(crate) fn on_runtime(shared: &Arc<Shared>) -> bool {
     session().is_some_and(|session| Arc::ptr_eq(&session, shared))
 }
 
+#[cfg(test)]
 pub(crate) fn with_session<R>(f: impl FnOnce(&Arc<Shared>) -> R) -> Option<R> {
     session().as_ref().map(f)
 }
@@ -398,6 +399,7 @@ impl Shared {
             .sum()
     }
 
+    #[cfg(test)]
     pub(crate) fn reactor_thread(&self, reactor: usize) -> Option<ThreadId> {
         self.lock().thread_ids.get(reactor).copied().flatten()
     }

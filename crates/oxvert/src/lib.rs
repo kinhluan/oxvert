@@ -10,8 +10,7 @@
 #[doc(inline)]
 pub use oxvert_core::{
     Builder, Context, ContextSend, LocalMap, PanicReport, Runtime, RuntimeError, ShutdownOutcome,
-    StartError, SubmitHandle, current_context_id, current_reactor_id, join_from_current_thread,
-    shutdown_from_current_thread, unit_epoch,
+    StartError, SubmitHandle, current_context_id, current_reactor_id,
 };
 
 #[cfg(test)]

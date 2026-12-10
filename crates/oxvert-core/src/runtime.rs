@@ -244,7 +244,8 @@ impl Runtime {
         self.shared.permits()
     }
 
-    pub fn reactor_thread_id(&self, reactor: usize) -> Option<thread::ThreadId> {
+    #[cfg(test)]
+    pub(crate) fn reactor_thread_id(&self, reactor: usize) -> Option<thread::ThreadId> {
         self.shared.reactor_thread(reactor)
     }
 

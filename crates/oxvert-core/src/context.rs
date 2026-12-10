@@ -192,6 +192,7 @@ pub fn current_reactor_id() -> Option<usize> {
     tls::reactor()
 }
 
-pub fn unit_epoch() -> u64 {
+#[cfg(test)]
+pub(crate) fn unit_epoch() -> u64 {
     tls::epoch()
 }

@@ -34,6 +34,7 @@ pub(crate) fn bump_epoch() -> u64 {
     next
 }
 
+#[cfg(test)]
 pub(crate) fn epoch() -> u64 {
     UNIT_EPOCH.get()
 }
