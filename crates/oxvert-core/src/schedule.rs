@@ -167,6 +167,8 @@ pub(crate) struct Shared {
     next_rr: AtomicUsize,
     next_task: AtomicU64,
     next_seq: AtomicU64,
+    #[cfg(test)]
+    ended_units: AtomicU64,
     /// Runtime-wide state. Lock order is `mu`, then `slots[i]`.
     /// Never acquire `mu` while holding a slot lock.
     mu: Mutex<State>,
@@ -195,6 +197,8 @@ impl Shared {
             next_rr: AtomicUsize::new(0),
             next_task: AtomicU64::new(1),
             next_seq: AtomicU64::new(1),
+            #[cfg(test)]
+            ended_units: AtomicU64::new(0),
             slots,
             stop: AtomicBool::new(false),
             grace: AtomicBool::new(false),
@@ -226,6 +230,11 @@ impl Shared {
         self.slots[reactor]
             .lock()
             .unwrap_or_else(|err| err.into_inner())
+    }
+
+    /// This thread's session is this runtime. Context ids are not unique across runtimes.
+    fn on_this_runtime(&self) -> bool {
+        session().is_some_and(|session| Arc::as_ptr(&session) == self)
     }
 
     pub(crate) fn store_joins(&self, joins: Vec<std::thread::JoinHandle<()>>) {
@@ -671,13 +680,21 @@ impl Shared {
             }
             left == 0 && state.closed.contains(&context)
         };
+        #[cfg(test)]
+        self.ended_units.fetch_add(1, Ordering::Release);
         if clear {
             self.clear_or_queue(reactor, context);
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn ended_units(&self) -> u64 {
+        self.ended_units.load(Ordering::Acquire)
+    }
+
     fn clear_or_queue(&self, reactor: usize, context: u64) {
-        if tls::reactor() == Some(reactor)
+        if self.on_this_runtime()
+            && tls::reactor() == Some(reactor)
             && let Ok(map) = tls::try_remove_locals(context)
         {
             drop(map);

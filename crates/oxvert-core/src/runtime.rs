@@ -255,6 +255,11 @@ impl Runtime {
     pub fn threads_started(&self) -> usize {
         self.shared.started()
     }
+
+    #[cfg(test)]
+    pub fn ended_units(&self) -> u64 {
+        self.shared.ended_units()
+    }
 }
 
 impl Drop for Runtime {

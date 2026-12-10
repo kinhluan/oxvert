@@ -1084,6 +1084,124 @@ fn close_leaves_another_contexts_locals() {
 }
 
 #[test]
+fn close_on_another_runtime_keeps_that_runtimes_locals() {
+    let runtime_a = auto(1, 4);
+    let runtime_b = auto(1, 4);
+    let seed_a = runtime_a.create_context();
+    let seed_b = runtime_b.create_context();
+    let a_send = Arc::new(Mutex::new(None));
+    let a_published = Arc::new(AtomicBool::new(false));
+    let a_dropped = Arc::new(AtomicBool::new(false));
+    let a_at = Arc::new(Mutex::new(None));
+    let b_dropped = Arc::new(AtomicBool::new(false));
+    let b_at = Arc::new(Mutex::new(None));
+    let b_id = Arc::new(Mutex::new(None));
+    let b_reactor = Arc::new(Mutex::new(None));
+    let go_close = Arc::new(AtomicBool::new(false));
+    let b_still = Arc::new(AtomicBool::new(false));
+    let b_done = Arc::new(AtomicBool::new(false));
+
+    seed_a
+        .run_on_context({
+            let a_send = Arc::clone(&a_send);
+            let a_published = Arc::clone(&a_published);
+            let a_dropped = Arc::clone(&a_dropped);
+            let a_at = Arc::clone(&a_at);
+            move || {
+                let context = Context::create_on_reactor().unwrap();
+                let body = context.clone();
+                context
+                    .run_on_context(move || {
+                        body.with_locals(|map| {
+                            map.insert(DropFlag {
+                                flag: a_dropped,
+                                at: a_at,
+                            });
+                        })
+                        .unwrap();
+                        *a_send.lock().unwrap() = Some(body.send());
+                        a_published.store(true, Ordering::SeqCst);
+                    })
+                    .unwrap();
+            }
+        })
+        .unwrap();
+    seed_b
+        .run_on_context({
+            let a_send = Arc::clone(&a_send);
+            let b_dropped = Arc::clone(&b_dropped);
+            let b_at = Arc::clone(&b_at);
+            let b_id = Arc::clone(&b_id);
+            let b_reactor = Arc::clone(&b_reactor);
+            let go_close = Arc::clone(&go_close);
+            let b_still = Arc::clone(&b_still);
+            let b_done = Arc::clone(&b_done);
+            move || {
+                let context = Context::create_on_reactor().unwrap();
+                let body = context.clone();
+                context
+                    .run_on_context(move || {
+                        body.with_locals(|map| {
+                            map.insert(7u32);
+                            map.insert(DropFlag {
+                                flag: b_dropped,
+                                at: b_at,
+                            });
+                        })
+                        .unwrap();
+                        *b_id.lock().unwrap() = Some(body.id());
+                        *b_reactor.lock().unwrap() = Some(body.reactor_id());
+                        let start = Instant::now();
+                        while !go_close.load(Ordering::SeqCst) {
+                            if start.elapsed() > Duration::from_secs(2) {
+                                b_done.store(true, Ordering::SeqCst);
+                                return;
+                            }
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                        let send = a_send.lock().unwrap().clone().unwrap();
+                        send.close().unwrap();
+                        let still = body.with_locals(|map| map.get::<u32>().copied()).unwrap();
+                        b_still.store(still == Some(7), Ordering::SeqCst);
+                        b_done.store(true, Ordering::SeqCst);
+                    })
+                    .unwrap();
+            }
+        })
+        .unwrap();
+
+    // Close only after A's inserting unit has ended, and do it on B's reactor.
+    drive_until(&runtime_a, || {
+        a_published.load(Ordering::SeqCst) && runtime_a.ended_units() >= 2
+    });
+    go_close.store(true, Ordering::SeqCst);
+    drive_until(&runtime_a, || {
+        b_done.load(Ordering::SeqCst) && a_dropped.load(Ordering::SeqCst)
+    });
+
+    let send = a_send.lock().unwrap().clone().unwrap();
+    let b_context = b_id.lock().unwrap().unwrap();
+    assert_eq!(send.id(), b_context);
+    assert_eq!(send.id(), 2);
+    assert_eq!(send.reactor_id(), 0);
+    assert_eq!(*b_reactor.lock().unwrap(), Some(0));
+    assert!(b_still.load(Ordering::SeqCst));
+    assert!(!b_dropped.load(Ordering::SeqCst));
+    assert_eq!(
+        *a_at.lock().unwrap(),
+        Some(runtime_a.reactor_thread_id(0).unwrap())
+    );
+    assert!(runtime_a.panic_reports().is_empty());
+    assert!(runtime_b.panic_reports().is_empty());
+    drop(runtime_a);
+    assert!(!b_dropped.load(Ordering::SeqCst));
+    let b_thread = runtime_b.reactor_thread_id(0);
+    drop(runtime_b);
+    assert!(b_dropped.load(Ordering::SeqCst));
+    assert_eq!(*b_at.lock().unwrap(), b_thread);
+}
+
+#[test]
 fn send_handle_enqueues_to_its_context_id() {
     let runtime = auto(1, 8);
     let seed = runtime.create_context();
