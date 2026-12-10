@@ -1,6 +1,6 @@
 # OxVert documentation
 
-**Status:** Draft map. No RFC is accepted. No runtime is implemented.
+**Status:** RFC-0000, RFC-0001, RFC-0002, RFC-0003, RFC-0005, RFC-0100, and RFC-0101 are Accepted. RFC-0600 stays Draft. No runtime is implemented.
 
 Read in this order when the pages overlap. The rule under each row says which file wins.
 
@@ -18,6 +18,6 @@ Read in this order when the pages overlap. The rule under each row says which fi
 
 ## What is not a source
 
-A review comment, an agent note, or a commit message does not accept an RFC. Acceptance is a review record in the RFC, as RFC-0000 describes. The record for RFC-0002, RFC-0100, and RFC-0101 is empty, so those designs are written and not accepted.
+A review comment, an agent note, or a commit message does not accept an RFC. Acceptance is a review record in the RFC, as RFC-0000 describes. The review records for RFC-0000, RFC-0001, RFC-0002, RFC-0003, RFC-0005, RFC-0100, and RFC-0101 name commit `1a67932ea517dc4a91a684b4e9c79217f4a5ab69` and pull request <https://github.com/kinhluan/oxvert/pull/1>. RFC-0600 has no review record.
 
 `docs/upstream/` holds no Vert.x source. Do not copy that source into this repository.

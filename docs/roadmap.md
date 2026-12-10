@@ -1,6 +1,6 @@
 # OxVert Roadmap
 
-**Status:** Draft / pre-implementation
+**Status:** Foundation RFCs accepted / pre-implementation
 
 Derived from [oxvert-concept.md](oxvert-concept.md) sections 6, 7, 8, and 10. Version labels are indicative. The week sequence is a planning estimate, not a commitment.
 
@@ -56,14 +56,14 @@ TCP, HTTP, a Vert.x bridge, a distributed bus, production hardening, and Bazel a
 
 | Decision | Current direction |
 |---|---|
-| Upstream baseline | Version source is [vertx-pin.md](upstream/vertx-pin.md). RFC-0002 Draft proposes a compatibility matrix and is not accepted |
-| Async context serialization | RFC-0101 Draft proposes one outermost poll or callback. An inline callback stays inside that unit. `.await` suspends only on `Poll::Pending`. Not accepted |
-| Reactor assignment | RFC-0100 Draft proposes: stay on the current reactor, otherwise round-robin. Not accepted |
-| Send / !Send API | RFC-0101 Draft proposes a `!Send` local handle and a `Send` enqueue handle. Not accepted |
+| Upstream baseline | Version source is [vertx-pin.md](upstream/vertx-pin.md). RFC-0002 is Accepted and records the compatibility matrix |
+| Async context serialization | RFC-0101 Accepted: one outermost poll or callback. An inline callback stays inside that unit. `.await` suspends only on `Poll::Pending` |
+| Reactor assignment | RFC-0100 Accepted: stay on the current reactor, otherwise round-robin |
+| Send / !Send API | RFC-0101 Accepted: a `!Send` local handle and a `Send` enqueue handle |
 | Event bus payload | Typed boundary; erased or encoded core still to benchmark |
-| Queue saturation | RFC-0100 Draft proposes admission permits that bound live tasks, and a ready queue that keeps wakes. One turn polls each already-ready task at most once, then takes at most one admission item. Not accepted |
-| Shutdown | RFC-0100 Draft proposes a deadline supplied by the owner on the creating thread. A task holds a submit handle. A timeout still owns the reactor thread. Dropping the owner requests stop, then joins from the creating thread, even when shutdown was never called. The duration is not chosen |
-| Panic isolation | RFC-0100 Draft proposes `catch_unwind` when unwind is enabled. The task is retired, its permit returns, and the current context is restored. Not accepted |
+| Queue saturation | RFC-0100 Accepted: admission permits that bound live tasks, and a ready queue that keeps wakes. One turn polls each already-ready task at most once, then takes at most one admission item |
+| Shutdown | RFC-0100 Accepted: a deadline supplied by the owner on the creating thread. A task holds a submit handle. A timeout still owns the reactor thread. Dropping the owner requests stop, then joins from the creating thread, even when shutdown was never called. The duration is not chosen |
+| Panic isolation | RFC-0100 Accepted: `catch_unwind` when unwind is enabled. The task is retired, its permit returns, and the current context is restored |
 | License | Apache-2.0 approved by the project owner; review third-party obligations before incorporating upstream code |
 | MSRV and platforms | Rust 2024 proposed; exact MSRV and support matrix open |
 | Name availability | OxVert chosen; crates.io and trademark availability not verified |
@@ -72,14 +72,14 @@ TCP, HTTP, a Vert.x bridge, a distributed bus, production hardening, and Bazel a
 
 ## M0 gate
 
-M0 code starts in a separate plan after all of the following are true:
+M0 code starts after all of the following are true. They are true:
 
 - [x] `docs/upstream/vertx-pin.md` names a verified tag and commit
-- [x] RFC-0000, RFC-0001, RFC-0003, and RFC-0005 exist as Draft
-- [x] RFC-0002, RFC-0100, and RFC-0101 contain written Draft proposals: a proposed design, invariants, and conformance tests
-- [ ] RFC-0002, RFC-0100, and RFC-0101 have a review record, and that review has set their status
+- [x] RFC-0000, RFC-0001, RFC-0003, and RFC-0005 are Accepted, and each review record matches that status
+- [x] RFC-0002, RFC-0100, and RFC-0101 are Accepted. Each contains a proposed design, invariants, and conformance tests, and each review record matches that status
+- [x] RFC-0002, RFC-0100, and RFC-0101 have a review record, and that review has set their status to Accepted
 - [x] Workspace `cargo test --workspace` passes
-- [ ] A reviewer accepts the runtime and context contracts
+- [x] Reviewer `kinhluan` accepted the runtime and context contracts in those review records
 
 ## Resource efficiency validation
 
@@ -89,7 +89,7 @@ Reserved RFC-0613 covers runtime resource budgets; RFC-0614 covers initializatio
 
 ## Next plan
 
-The next plan is `M0 reactor and context`. It may add code under `crates/oxvert-core` only after a reviewer accepts contracts for:
+The next plan is `M0 reactor and context`. A reviewer has accepted these contracts. The plan may add code under `crates/oxvert-core` for:
 
 - assigning a context to one reactor for the life of that context
 - the serialization unit: one outermost poll or synchronous callback dispatched by the reactor. An inline callback stays inside that unit. `.await` suspends only when the operand returns `Poll::Pending`

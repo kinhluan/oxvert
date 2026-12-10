@@ -1,6 +1,6 @@
 # RFC-0000 — RFC Process
 
-- Status: Proposed
+- Status: Accepted
 - Authors:
 - Created: 2026-12-10
 - Updated: 2026-12-10
@@ -133,7 +133,9 @@ None for this draft. The missing MAINTAINERS file is the current acceptor rule a
 
 ## Review record
 
-None. Status stays Draft until a reviewer writes a row here with the date, login, decision, the commit that was reviewed, and a pull-request or issue id. The commit that adds the row is found from Git history and is not written into the row. An agent note is not a review record.
+| Date | Login | Decision | Reviewed commit | Pull request |
+|---|---|---|---|---|
+| 2026-12-10 | kinhluan | Accepted | 1a67932ea517dc4a91a684b4e9c79217f4a5ab69 | https://github.com/kinhluan/oxvert/pull/1 |
 
 ## References
 

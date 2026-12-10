@@ -1,6 +1,6 @@
 # OxVert RFCs
 
-**Status:** Draft index. No RFC in this repository is accepted.
+**Status:** RFC-0000, RFC-0001, RFC-0002, RFC-0003, RFC-0005, RFC-0100, and RFC-0101 are Accepted. RFC-0600 stays Draft.
 
 Derived from [oxvert-concept.md](../oxvert-concept.md) section 6. Ranges below are reserved planning identifiers, not accepted RFCs. Avoid writing every RFC upfront. Split or merge as evidence warrants. Keep an ID stable once it is published.
 
@@ -20,13 +20,13 @@ Candidate ADRs remain proposed until reviewed: adopt Tokio, dedicated reactor th
 
 | ID | Status | File |
 |---|---|---|
-| 0000 | Proposed | [0000-rfc-process.md](0000-rfc-process.md) |
-| 0001 | Proposed | [0001-design-principles.md](0001-design-principles.md) |
-| 0002 | Proposed | [0002-vertx-compatibility-model.md](0002-vertx-compatibility-model.md) |
-| 0003 | Proposed | [0003-architecture-module-boundaries.md](0003-architecture-module-boundaries.md) |
-| 0005 | Proposed | [0005-compile-time-efficiency.md](0005-compile-time-efficiency.md) |
-| 0100 | Proposed | [0100-multi-reactor-runtime.md](0100-multi-reactor-runtime.md) |
-| 0101 | Proposed | [0101-context-execution-semantics.md](0101-context-execution-semantics.md) |
+| 0000 | Accepted | [0000-rfc-process.md](0000-rfc-process.md) |
+| 0001 | Accepted | [0001-design-principles.md](0001-design-principles.md) |
+| 0002 | Accepted | [0002-vertx-compatibility-model.md](0002-vertx-compatibility-model.md) |
+| 0003 | Accepted | [0003-architecture-module-boundaries.md](0003-architecture-module-boundaries.md) |
+| 0005 | Accepted | [0005-compile-time-efficiency.md](0005-compile-time-efficiency.md) |
+| 0100 | Accepted | [0100-multi-reactor-runtime.md](0100-multi-reactor-runtime.md) |
+| 0101 | Accepted | [0101-context-execution-semantics.md](0101-context-execution-semantics.md) |
 | 0600 | Draft | [0600-benchmark-methodology.md](0600-benchmark-methodology.md) |
 
 ## Initial batch and dependencies

@@ -1,6 +1,6 @@
 # RFC-0101 — Context Execution Semantics
 
-- Status: Proposed
+- Status: Accepted
 - Authors:
 - Created: 2026-12-10
 - Updated: 2026-12-10
@@ -194,7 +194,9 @@ There is no released context API to migrate. Relation to the pin is RFC-0002.
 
 Technical follow-up: [2026-12-10 agent review](../reviews/2026-12-10-m0-proposal-review.md). This is supporting evidence, not an acceptance decision.
 
-None. Status stays Draft until a reviewer writes a row here with the date, login, decision, the commit that was reviewed, and a pull-request or issue id. The commit that adds the row is found from Git history and is not written into the row. An agent note is not a review record.
+| Date | Login | Decision | Reviewed commit | Pull request |
+|---|---|---|---|---|
+| 2026-12-10 | kinhluan | Accepted | 1a67932ea517dc4a91a684b4e9c79217f4a5ab69 | https://github.com/kinhluan/oxvert/pull/1 |
 
 ## References
 
