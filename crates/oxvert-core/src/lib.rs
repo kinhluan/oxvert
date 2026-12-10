@@ -5,6 +5,7 @@
 
 mod context;
 mod job;
+mod lifecycle;
 mod locals;
 mod runtime;
 mod schedule;

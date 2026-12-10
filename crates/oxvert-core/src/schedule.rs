@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 use crate::job::{self, LocalBody, SendBody, SendJob, TaskBody};
+use crate::lifecycle::Lifecycle;
 use crate::locals::LocalMap;
 use crate::runtime::{PanicReport, RuntimeError, ShutdownOutcome};
 use crate::tls;
@@ -95,7 +96,7 @@ struct State {
 pub(crate) struct ContextState {
     pub(crate) id: u64,
     pub(crate) reactor: usize,
-    lifecycle: AtomicUsize,
+    lifecycle: Lifecycle,
     shared: Weak<Shared>,
 }
 
@@ -104,35 +105,21 @@ impl ContextState {
         Self {
             id,
             reactor,
-            lifecycle: AtomicUsize::new(0),
+            lifecycle: Lifecycle::new(),
             shared,
         }
     }
 
-    const CLOSED: usize = 1usize << (usize::BITS - 1);
-    const COUNT: usize = Self::CLOSED - 1;
-
     pub(crate) fn is_closed(&self) -> bool {
-        self.lifecycle.load(Ordering::Acquire) & Self::CLOSED != 0
+        self.lifecycle.is_closed()
     }
 
     fn begin_unit(&self) -> Result<(), bool> {
-        self.lifecycle
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-                if value & Self::CLOSED != 0 || value & Self::COUNT == Self::COUNT {
-                    None
-                } else {
-                    Some(value + 1)
-                }
-            })
-            .map(|_| ())
-            .map_err(|_| false)
+        self.lifecycle.begin_unit().map_err(|()| false)
     }
 
     fn end_unit(&self) -> bool {
-        let previous = self.lifecycle.fetch_sub(1, Ordering::AcqRel);
-        debug_assert!(previous & Self::COUNT > 0);
-        previous & Self::CLOSED != 0 && previous & Self::COUNT == 1
+        self.lifecycle.end_unit()
     }
 
     fn report_panic(&self, message: String) {
@@ -857,13 +844,7 @@ impl Shared {
         if self.stop.load(Ordering::Acquire) {
             return Err(RuntimeError::Rejected);
         }
-        let previous = state
-            .lifecycle
-            .fetch_or(ContextState::CLOSED, Ordering::AcqRel);
-        if previous & ContextState::CLOSED != 0 {
-            return Ok(());
-        }
-        if previous & ContextState::COUNT == 0 {
+        if state.lifecycle.close() {
             self.clear_or_queue(state.reactor, state.id);
         }
         Ok(())
@@ -1002,9 +983,7 @@ impl Shared {
         let _cleanup = tls::begin_cleanup(id);
         let context_state = { self.registry().get(&id).and_then(Weak::upgrade) };
         if let Some(state) = context_state {
-            state
-                .lifecycle
-                .fetch_or(ContextState::CLOSED, Ordering::AcqRel);
+            state.lifecycle.mark_closed();
         }
         for value in map.into_values() {
             let dropped = panic::catch_unwind(AssertUnwindSafe(|| drop(value)));
@@ -1068,48 +1047,5 @@ fn local_body(body: LocalBody) -> TaskBody {
     match body {
         LocalBody::Future(future) => TaskBody::Future(future),
         LocalBody::Callback(callback) => TaskBody::Callback(Some(callback)),
-    }
-}
-
-#[cfg(test)]
-mod lifecycle_race_tests {
-    use super::*;
-
-    #[test]
-    fn close_and_admit_have_one_linearization_order() {
-        // Hold any admitted unit until close has taken its atomic snapshot.
-        // A close that observes zero must exclude the concurrent admission;
-        // otherwise cleanup must wait for end_unit.
-        for _ in 0..128 {
-            let shared = Shared::new(1, 1, 1, None);
-            let state = shared.open_context(None);
-            let barrier = Arc::new(std::sync::Barrier::new(2));
-            let admit_state = Arc::clone(&state);
-            let admit_barrier = Arc::clone(&barrier);
-            let admit = std::thread::spawn(move || {
-                let accepted = admit_state.begin_unit().is_ok();
-                admit_barrier.wait();
-                if accepted {
-                    assert!(admit_state.end_unit());
-                }
-                accepted
-            });
-            let close_state = Arc::clone(&state);
-            let close = std::thread::spawn(move || {
-                let snapshot = close_state
-                    .lifecycle
-                    .fetch_or(ContextState::CLOSED, Ordering::AcqRel);
-                barrier.wait();
-                snapshot & ContextState::COUNT
-            });
-            let accepted = admit.join().unwrap();
-            let counted = close.join().unwrap();
-            assert_eq!(counted, usize::from(accepted));
-            assert!(state.begin_unit().is_err());
-            assert_eq!(
-                state.lifecycle.load(Ordering::Acquire),
-                ContextState::CLOSED
-            );
-        }
     }
 }

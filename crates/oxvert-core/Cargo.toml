@@ -7,3 +7,9 @@ publish = false
 
 [dependencies]
 tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
+
+[dev-dependencies]
+loom = "0.7.3"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
