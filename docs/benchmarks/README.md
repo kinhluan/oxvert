@@ -1,6 +1,6 @@
 # Benchmarks
 
-Benchmark records store measured outcomes. Nothing in this directory has been measured. RFC-0600 will define the methodology. RFC-0601 will define measurement and enforcement. The thresholds below are aspirational figures from the concept. They are not CI gates. Idle RSS, idle CPU, and CPU time per completed operation are baselines named in the concept. They are not measured and they are not gates.
+Benchmark records store measured outcomes. Nothing in this directory has been measured. RFC-0600 Draft defines the measurement method and sets no pass/fail threshold. RFC-0601 will define enforcement. The figures below are aspirational labels from the concept. They are not CI gates. Idle RSS, idle CPU, and CPU time per completed operation are named by that method. They are not measured and they are not gates.
 
 | Metric | Result |
 |---|---|

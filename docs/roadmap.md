@@ -67,7 +67,7 @@ TCP, HTTP, a Vert.x bridge, a distributed bus, production hardening, and Bazel a
 | License | Apache-2.0 approved by the project owner; review third-party obligations before incorporating upstream code |
 | MSRV and platforms | Rust 2024 proposed; exact MSRV and support matrix open |
 | Name availability | OxVert chosen; crates.io and trademark availability not verified |
-| Performance | No benchmark or implementation results yet |
+| Performance | RFC-0600 Draft proposes the measurement method. No result has been recorded. Not accepted |
 | Build system | Cargo baseline first; Bazel later |
 
 ## M0 gate
