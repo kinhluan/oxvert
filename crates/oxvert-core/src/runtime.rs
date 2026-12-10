@@ -76,8 +76,6 @@ pub struct Builder {
     capacity: usize,
     #[cfg(test)]
     fail_reactor: Option<usize>,
-    #[cfg(test)]
-    manual: bool,
 }
 
 impl Default for Builder {
@@ -93,8 +91,6 @@ impl Builder {
             capacity: 32,
             #[cfg(test)]
             fail_reactor: None,
-            #[cfg(test)]
-            manual: false,
         }
     }
 
@@ -114,12 +110,6 @@ impl Builder {
         self
     }
 
-    #[cfg(test)]
-    pub fn manual(mut self, manual: bool) -> Self {
-        self.manual = manual;
-        self
-    }
-
     pub fn build(self) -> Result<Runtime, StartError> {
         if self.reactors == 0 {
             return Err(StartError {
@@ -131,11 +121,7 @@ impl Builder {
         let fail_at = self.fail_reactor;
         #[cfg(not(test))]
         let fail_at = None;
-        #[cfg(test)]
-        let manual = self.manual;
-        #[cfg(not(test))]
-        let manual = false;
-        let shared = Shared::new(self.reactors, self.capacity, manual, fail_at);
+        let shared = Shared::new(self.reactors, self.capacity, fail_at);
         let mut joins = Vec::with_capacity(self.reactors);
         for index in 0..self.reactors {
             let thread_shared = Arc::clone(&shared);
@@ -251,11 +237,6 @@ impl Runtime {
 
     pub fn last_restore(&self) -> Option<Option<u64>> {
         self.shared.last_restore()
-    }
-
-    #[cfg(test)]
-    pub fn drive_turn(&self) {
-        self.shared.drive_turn();
     }
 
     #[cfg(test)]

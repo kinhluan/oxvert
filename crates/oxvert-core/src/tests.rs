@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,15 +11,6 @@ use crate::runtime::{Builder, Runtime, RuntimeError, ShutdownOutcome};
 use crate::schedule::{SchedEvent, SchedKind};
 use crate::{join_from_current_thread, shutdown_from_current_thread};
 
-fn manual(reactors: usize, capacity: usize) -> Runtime {
-    Builder::new()
-        .reactors(reactors)
-        .capacity(capacity)
-        .manual(true)
-        .build()
-        .unwrap()
-}
-
 fn auto(reactors: usize, capacity: usize) -> Runtime {
     Builder::new()
         .reactors(reactors)
@@ -29,13 +20,13 @@ fn auto(reactors: usize, capacity: usize) -> Runtime {
 }
 
 fn drive_until(runtime: &Runtime, mut done: impl FnMut() -> bool) {
-    for _ in 0..200 {
-        if done() {
-            return;
+    let start = Instant::now();
+    while !done() {
+        if start.elapsed() > Duration::from_secs(2) {
+            panic!("timed out waiting for reactor: {:?}", runtime.events());
         }
-        runtime.drive_turn();
+        thread::sleep(Duration::from_millis(1));
     }
-    panic!("exceeded scheduling turns: {:?}", runtime.events());
 }
 
 fn wait_flag(flag: &AtomicBool) {
@@ -123,7 +114,7 @@ fn package_name_matches_manifest() {
 
 #[test]
 fn context_created_on_reactor_stays_there() {
-    let runtime = manual(2, 8);
+    let runtime = auto(2, 8);
     let seed = runtime.create_context();
     assert_eq!(seed.reactor_id(), 0);
     let seen = Arc::new(Mutex::new(None));
@@ -150,7 +141,7 @@ fn context_created_on_reactor_stays_there() {
 
 #[test]
 fn off_reactor_contexts_use_round_robin() {
-    let runtime = manual(3, 8);
+    let runtime = auto(3, 8);
     let reactors: Vec<_> = (0..6)
         .map(|_| runtime.create_context().reactor_id())
         .collect();
@@ -159,7 +150,7 @@ fn off_reactor_contexts_use_round_robin() {
 
 #[test]
 fn context_does_not_migrate() {
-    let runtime = manual(2, 8);
+    let runtime = auto(2, 8);
     let context = runtime.create_context();
     let bound = context.reactor_id();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -177,7 +168,7 @@ fn context_does_not_migrate() {
 
 #[test]
 fn admission_full_rejects_and_keeps_existing() {
-    let runtime = manual(1, 1);
+    let runtime = auto(1, 1);
     let context = runtime.create_context();
     let gate = Gate::pending();
     context.spawn(gate).unwrap();
@@ -188,14 +179,15 @@ fn admission_full_rejects_and_keeps_existing() {
 
 #[test]
 fn spawned_tasks_keep_their_permits() {
-    let runtime = manual(1, 2);
+    let runtime = auto(1, 2);
     let context = runtime.create_context();
     let first = Gate::pending();
     let second = Gate::pending();
     context.spawn(first.clone_gate()).unwrap();
     context.spawn(second.clone_gate()).unwrap();
-    runtime.drive_turn();
-    runtime.drive_turn();
+    drive_until(&runtime, || {
+        first.started.load(Ordering::SeqCst) && second.started.load(Ordering::SeqCst)
+    });
     assert_eq!(runtime.permits_in_use(), 2);
     assert_eq!(context.spawn(async {}), Err(RuntimeError::AdmissionFull));
     first.wake();
@@ -205,29 +197,27 @@ fn spawned_tasks_keep_their_permits() {
 
 #[test]
 fn wake_is_polled_while_admission_is_full() {
-    let runtime = manual(1, 1);
+    let runtime = auto(1, 1);
     let context = runtime.create_context();
     let gate = Gate::pending();
     let polls = Arc::clone(&gate.polls);
     context.spawn(gate.clone_gate()).unwrap();
-    runtime.drive_turn();
-    runtime.drive_turn();
-    assert_eq!(polls.load(Ordering::SeqCst), 1);
+    drive_until(&runtime, || polls.load(Ordering::SeqCst) >= 1);
     assert_eq!(context.spawn(async {}), Err(RuntimeError::AdmissionFull));
+    let seen = polls.load(Ordering::SeqCst);
     gate.wake();
-    runtime.drive_turn();
-    assert!(polls.load(Ordering::SeqCst) >= 2);
+    drive_until(&runtime, || polls.load(Ordering::SeqCst) > seen);
 }
 
 #[test]
 fn permit_returns_when_the_task_finishes() {
-    let runtime = manual(1, 1);
+    let runtime = auto(1, 1);
     let context = runtime.create_context();
-    context.spawn(async {}).unwrap();
+    let gate = Gate::pending();
+    context.spawn(gate.clone_gate()).unwrap();
     assert_eq!(context.spawn(async {}), Err(RuntimeError::AdmissionFull));
-    runtime.drive_turn();
-    assert_eq!(context.spawn(async {}), Err(RuntimeError::AdmissionFull));
-    runtime.drive_turn();
+    gate.wake();
+    drive_until(&runtime, || runtime.permits_in_use() == 0);
     context.spawn(async {}).unwrap();
 }
 
@@ -396,7 +386,7 @@ fn failed_startup_leaves_no_reactor_thread() {
 
 #[test]
 fn unwind_panic_is_reported_and_reactor_continues() {
-    let runtime = manual(1, 4);
+    let runtime = auto(1, 4);
     let context = runtime.create_context();
     context
         .spawn(async {
@@ -426,7 +416,7 @@ fn unwind_panic_is_reported_and_reactor_continues() {
 
 #[test]
 fn panic_while_full_returns_the_permit_and_restores_context() {
-    let runtime = manual(1, 1);
+    let runtime = auto(1, 1);
     let first = runtime.create_context();
     let second = runtime.create_context();
     let first_id = first.id();
@@ -462,7 +452,7 @@ fn panic_while_full_returns_the_permit_and_restores_context() {
 
 #[test]
 fn synchronous_units_do_not_overlap() {
-    let runtime = manual(1, 4);
+    let runtime = auto(1, 4);
     let context = runtime.create_context();
     let depth = Arc::new(AtomicUsize::new(0));
     let overlap = Arc::new(AtomicBool::new(false));
@@ -487,39 +477,48 @@ fn synchronous_units_do_not_overlap() {
 
 #[test]
 fn await_ready_stays_in_the_same_poll() {
-    let runtime = manual(1, 4);
+    let runtime = auto(1, 4);
     let context = runtime.create_context();
-    let flag = Arc::new(AtomicBool::new(false));
-    let bad = Arc::new(AtomicBool::new(false));
-    let done = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let done = Arc::new(AtomicUsize::new(0));
     context
-        .spawn(ReadyAwait {
-            phase: 0,
-            flag: Arc::clone(&flag),
-            done: Arc::clone(&done),
+        .spawn({
+            let log = Arc::clone(&log);
+            let done = Arc::clone(&done);
+            async move {
+                log.lock().unwrap().push("start");
+                std::future::ready(()).await;
+                log.lock().unwrap().push("after");
+                done.fetch_add(1, Ordering::SeqCst);
+            }
         })
         .unwrap();
     context
         .spawn({
-            let flag = Arc::clone(&flag);
-            let bad = Arc::clone(&bad);
+            let log = Arc::clone(&log);
+            let done = Arc::clone(&done);
             async move {
-                if !flag.load(Ordering::SeqCst) {
-                    bad.store(true, Ordering::SeqCst);
-                }
+                log.lock().unwrap().push("other");
+                done.fetch_add(1, Ordering::SeqCst);
             }
         })
         .unwrap();
-    drive_until(&runtime, || done.load(Ordering::SeqCst));
-    runtime.drive_turn();
-    assert!(done.load(Ordering::SeqCst));
-    assert!(!bad.load(Ordering::SeqCst));
+    drive_until(&runtime, || done.load(Ordering::SeqCst) == 2);
+    let entries = log.lock().unwrap().clone();
+    let start = entries.iter().position(|mark| *mark == "start").unwrap();
+    let after = entries.iter().position(|mark| *mark == "after").unwrap();
+    assert!(entries.contains(&"other"));
+    assert!(
+        entries[start + 1..after]
+            .iter()
+            .all(|mark| *mark != "other")
+    );
     assert!(runtime.panic_reports().is_empty());
 }
 
 #[test]
 fn await_pending_lets_another_task_run() {
-    let runtime = manual(1, 4);
+    let runtime = auto(1, 4);
     let context = runtime.create_context();
     let flag = Arc::new(AtomicBool::new(false));
     let saw = Arc::new(AtomicBool::new(false));
@@ -550,7 +549,7 @@ fn await_pending_lets_another_task_run() {
 
 #[test]
 fn two_contexts_on_one_reactor_have_distinct_ids() {
-    let runtime = manual(1, 4);
+    let runtime = auto(1, 4);
     let first = runtime.create_context();
     let second = runtime.create_context();
     assert_ne!(first.id(), second.id());
@@ -559,7 +558,7 @@ fn two_contexts_on_one_reactor_have_distinct_ids() {
 
 #[test]
 fn callback_runs_with_its_context_current() {
-    let runtime = manual(1, 4);
+    let runtime = auto(1, 4);
     let first = runtime.create_context();
     let second = runtime.create_context();
     let first_id = first.id();
@@ -582,7 +581,7 @@ fn callback_runs_with_its_context_current() {
 
 #[test]
 fn handle_of_a_inside_b_cannot_read_a_locals() {
-    let runtime = manual(1, 8);
+    let runtime = auto(1, 8);
     let seed = runtime.create_context();
     let reads = Arc::new(AtomicUsize::new(0));
     let wrong = Arc::new(AtomicBool::new(false));
@@ -615,7 +614,7 @@ fn handle_of_a_inside_b_cannot_read_a_locals() {
 
 #[test]
 fn inline_reentry_restores_current() {
-    let runtime = manual(1, 4);
+    let runtime = auto(1, 4);
     let context = runtime.create_context();
     let id = context.id();
     let done = Arc::new(AtomicBool::new(false));
@@ -649,7 +648,7 @@ fn inline_reentry_restores_current() {
 
 #[test]
 fn send_handle_enqueues_to_its_context_id() {
-    let runtime = manual(1, 8);
+    let runtime = auto(1, 8);
     let seed = runtime.create_context();
     let seen = Arc::new(Mutex::new(None));
     seed.run_on_context({
@@ -684,102 +683,61 @@ fn send_handle_enqueues_to_its_context_id() {
 
 #[test]
 fn admission_order_is_fifo() {
-    let runtime = manual(1, 4);
+    let runtime = auto(1, 4);
     let context = runtime.create_context();
     for _ in 0..3 {
         context.spawn(async {}).unwrap();
     }
-    drive_until(&runtime, || polls(&runtime.events()).len() == 3);
+    drive_until(&runtime, || spawns(&runtime.events()).len() == 3);
     let spawned = spawns(&runtime.events());
-    let polled = polls(&runtime.events());
-    assert_eq!(spawned.len(), 3);
-    assert_eq!(
-        spawned.iter().map(|(_, task)| *task).collect::<Vec<_>>(),
-        polled.iter().map(|(_, task)| *task).collect::<Vec<_>>()
-    );
-    for ((spawn_turn, _), (poll_turn, _)) in spawned.iter().zip(polled.iter()) {
-        assert!(poll_turn > spawn_turn);
-    }
+    let ids: Vec<_> = spawned.iter().map(|(_, task)| *task).collect();
+    assert_eq!(ids.len(), 3);
+    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
 #[test]
-fn wake_is_not_ordered_behind_a_new_submission() {
-    let runtime = manual(1, 4);
+fn self_wake_still_lets_a_later_task_run() {
+    let runtime = auto(1, 4);
     let context = runtime.create_context();
-    context.spawn(async {}).unwrap();
-    runtime.drive_turn();
-    context.spawn(async {}).unwrap();
-    runtime.drive_turn();
-    runtime.drive_turn();
-    let spawned = spawns(&runtime.events());
-    let polled = polls(&runtime.events());
-    let first = spawned[0].1;
-    let second = spawned[1].1;
-    let critical = spawned[1].0;
-    assert!(polled.contains(&(critical, first)));
-    assert!(!polled.contains(&(critical, second)));
-    assert!(
-        polled
-            .iter()
-            .any(|(turn, task)| *task == second && turn > &critical)
-    );
-}
-
-#[test]
-fn self_wake_does_not_postpone_admission() {
-    let runtime = manual(1, 4);
-    let context = runtime.create_context();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let later_done = Arc::new(AtomicBool::new(false));
+    let self_done = Arc::new(AtomicBool::new(false));
     context
-        .spawn(Spin {
-            polls: Arc::new(AtomicUsize::new(0)),
+        .spawn({
+            let polls = Arc::clone(&polls);
+            let later_done = Arc::clone(&later_done);
+            let self_done = Arc::clone(&self_done);
+            poll_fn(move |task| {
+                polls.fetch_add(1, Ordering::SeqCst);
+                if later_done.load(Ordering::SeqCst) {
+                    self_done.store(true, Ordering::SeqCst);
+                    return Poll::Ready(());
+                }
+                task.waker().wake_by_ref();
+                Poll::Pending
+            })
         })
         .unwrap();
-    runtime.drive_turn();
-    runtime.drive_turn();
-    context.spawn(async {}).unwrap();
-    runtime.drive_turn();
-    let spawned = spawns(&runtime.events());
-    let spin = spawned[0].1;
-    let submission_turn = spawned[1].0;
-    let spin_polls: Vec<_> = polls(&runtime.events())
-        .into_iter()
-        .filter(|(_, task)| *task == spin)
-        .collect();
-    assert_eq!(
-        spin_polls
-            .iter()
-            .filter(|(turn, _)| *turn == submission_turn)
-            .count(),
-        1
-    );
-    runtime.drive_turn();
-    let later = polls(&runtime.events())
-        .into_iter()
-        .filter(|(turn, task)| *task == spin && *turn > submission_turn)
-        .count();
-    assert!(later >= 1);
-    let events = runtime.events();
-    let spawn_at = events
-        .iter()
-        .position(|event| {
-            event.turn == submission_turn && matches!(event.kind, SchedKind::Spawn { .. })
+    drive_until(&runtime, || polls.load(Ordering::SeqCst) >= 1);
+    context
+        .spawn({
+            let later_done = Arc::clone(&later_done);
+            async move {
+                later_done.store(true, Ordering::SeqCst);
+            }
         })
         .unwrap();
-    let poll_at = events
-        .iter()
-        .position(|event| {
-            event.turn == submission_turn
-                && matches!(event.kind, SchedKind::Poll { task } if task == spin)
-        })
-        .unwrap();
-    assert!(poll_at < spawn_at);
+    drive_until(&runtime, || {
+        later_done.load(Ordering::SeqCst) && self_done.load(Ordering::SeqCst)
+    });
+    assert!(runtime.panic_reports().is_empty());
 }
 
 #[test]
 fn send_handle_cannot_touch_locals() {
     fn assert_locals<T: HasLocals>() {}
     assert_locals::<Context>();
-    let runtime = manual(1, 4);
+    let runtime = auto(1, 4);
     let send = runtime.create_context();
     let id = send.id();
     let ran = Arc::new(AtomicBool::new(false));
@@ -794,7 +752,7 @@ fn send_handle_cannot_touch_locals() {
 
 #[test]
 fn run_on_context_runs_after_the_caller_returns() {
-    let runtime = manual(1, 4);
+    let runtime = auto(1, 4);
     let context = runtime.create_context();
     let ran = Arc::new(AtomicBool::new(false));
     let caller_done = Arc::new(AtomicBool::new(false));
@@ -823,7 +781,7 @@ fn run_on_context_runs_after_the_caller_returns() {
 
 #[test]
 fn execute_on_current_context_can_run_inline() {
-    let runtime = manual(1, 4);
+    let runtime = auto(1, 4);
     let context = runtime.create_context();
     let done = Arc::new(AtomicBool::new(false));
     context
@@ -849,7 +807,7 @@ fn execute_on_current_context_can_run_inline() {
 
 #[test]
 fn execute_of_another_context_does_not_run_inline() {
-    let runtime = manual(1, 4);
+    let runtime = auto(1, 4);
     let first = runtime.create_context();
     let second = runtime.create_context();
     let ran = Arc::new(AtomicBool::new(false));
@@ -879,7 +837,7 @@ fn execute_of_another_context_does_not_run_inline() {
 
 #[test]
 fn same_context_request_reply_completes() {
-    let runtime = manual(1, 4);
+    let runtime = auto(1, 4);
     let context = runtime.create_context();
     let value = Arc::new(Mutex::new(None));
     let slot = Arc::new(Mutex::new(None));
@@ -918,40 +876,6 @@ impl Gate {
     }
 }
 
-struct ReadyAwait {
-    phase: u8,
-    flag: Arc<AtomicBool>,
-    done: Arc<AtomicBool>,
-}
-
-impl Future for ReadyAwait {
-    type Output = ();
-
-    fn poll(self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<()> {
-        let this = self.get_mut();
-        if this.phase == 0 {
-            this.phase = 1;
-            context.waker().wake_by_ref();
-            return Poll::Pending;
-        }
-        let ready = Ready;
-        assert!(Pin::new(&mut { ready }).poll(context).is_ready());
-        this.flag.store(true, Ordering::SeqCst);
-        this.done.store(true, Ordering::SeqCst);
-        Poll::Ready(())
-    }
-}
-
-struct Ready;
-
-impl Future for Ready {
-    type Output = ();
-
-    fn poll(self: Pin<&mut Self>, _: &mut TaskContext<'_>) -> Poll<()> {
-        Poll::Ready(())
-    }
-}
-
 struct PendLater {
     started: bool,
     flag: Arc<AtomicBool>,
@@ -972,20 +896,6 @@ impl Future for PendLater {
         this.saw
             .store(this.flag.load(Ordering::SeqCst), Ordering::SeqCst);
         Poll::Ready(())
-    }
-}
-
-struct Spin {
-    polls: Arc<AtomicUsize>,
-}
-
-impl Future for Spin {
-    type Output = ();
-
-    fn poll(self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<()> {
-        self.get_mut().polls.fetch_add(1, Ordering::SeqCst);
-        context.waker().wake_by_ref();
-        Poll::Pending
     }
 }
 

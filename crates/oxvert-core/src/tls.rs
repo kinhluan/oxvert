@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 
-use crate::job::{LocalJob, Task};
+use crate::job::LocalJob;
 use crate::locals::LocalMap;
 
 thread_local! {
@@ -9,7 +9,6 @@ thread_local! {
     static CURRENT: Cell<Option<u64>> = const { Cell::new(None) };
     static UNIT_EPOCH: Cell<u64> = const { Cell::new(0) };
     static LOCALS: RefCell<HashMap<u64, LocalMap>> = RefCell::new(HashMap::new());
-    static TASKS: RefCell<HashMap<u64, Task>> = RefCell::new(HashMap::new());
     static LOCAL_ADMISSION: RefCell<VecDeque<LocalJob>> = const { RefCell::new(VecDeque::new()) };
 }
 
@@ -49,20 +48,6 @@ pub(crate) fn with_locals<R>(id: u64, f: impl FnOnce(&mut LocalMap) -> R) -> R {
 
 pub(crate) fn clear_locals() {
     LOCALS.with(|locals| locals.borrow_mut().clear());
-}
-
-pub(crate) fn insert_task(task: Task) {
-    TASKS.with(|tasks| {
-        tasks.borrow_mut().insert(task.id, task);
-    });
-}
-
-pub(crate) fn remove_task(id: u64) -> Option<Task> {
-    TASKS.with(|tasks| tasks.borrow_mut().remove(&id))
-}
-
-pub(crate) fn task_ids() -> Vec<u64> {
-    TASKS.with(|tasks| tasks.borrow().keys().copied().collect())
 }
 
 pub(crate) fn push_local(job: LocalJob) {

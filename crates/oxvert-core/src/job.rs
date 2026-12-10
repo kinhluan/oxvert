@@ -4,12 +4,6 @@ use std::pin::Pin;
 pub(crate) type LocalFuture = Pin<Box<dyn Future<Output = ()> + 'static>>;
 pub(crate) type SendFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
-pub(crate) struct Task {
-    pub id: u64,
-    pub context_id: u64,
-    pub body: TaskBody,
-}
-
 pub(crate) enum TaskBody {
     Future(LocalFuture),
     Callback(Option<Box<dyn FnOnce() + 'static>>),

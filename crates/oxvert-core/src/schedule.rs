@@ -1,14 +1,16 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
+use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::task::{Context as TaskContext, Poll, Wake, Waker};
+use std::task::{Context as TaskContext, Poll};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
-use crate::job::{self, LocalBody, SendBody, SendJob, Task, TaskBody};
+use crate::job::{self, LocalBody, SendBody, SendJob, TaskBody};
 use crate::runtime::{PanicReport, RuntimeError, ShutdownOutcome};
 use crate::tls;
 
@@ -44,9 +46,6 @@ pub(crate) enum SchedKind {
 
 struct Slot {
     admission: VecDeque<SendJob>,
-    ready: VecDeque<u64>,
-    queued: HashSet<u64>,
-    live: HashSet<u64>,
     permits: usize,
 }
 
@@ -54,9 +53,6 @@ impl Slot {
     fn new() -> Self {
         Self {
             admission: VecDeque::new(),
-            ready: VecDeque::new(),
-            queued: HashSet::new(),
-            live: HashSet::new(),
             permits: 0,
         }
     }
@@ -70,10 +66,6 @@ struct State {
     startup_failed: bool,
     alive: usize,
     started: usize,
-    credits: Vec<usize>,
-    #[cfg(test)]
-    turn_done: Vec<u64>,
-    current_turn: Vec<u64>,
     thread_ids: Vec<Option<ThreadId>>,
     joins: Vec<std::thread::JoinHandle<()>>,
     last_restore: Option<Option<u64>>,
@@ -82,33 +74,73 @@ struct State {
     events: Vec<SchedEvent>,
 }
 
-enum Action {
-    Wait,
-    Turn,
-    Exit,
-}
-
 enum Install {
     Send(SendJob),
     Local(crate::job::LocalJob),
 }
 
-struct TaskWaker {
+struct Unit {
+    task_id: u64,
+    context_id: u64,
+    body: TaskBody,
+    permit: bool,
     shared: Arc<Shared>,
     reactor: usize,
-    task: u64,
 }
 
-impl Wake for TaskWaker {
-    fn wake(self: Arc<Self>) {
-        self.shared.wake_task(self.reactor, self.task);
+impl Unit {
+    fn release(&mut self) {
+        if self.permit {
+            self.permit = false;
+            self.shared.release_permit(self.reactor);
+        }
+    }
+}
+
+impl Drop for Unit {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+impl Future for Unit {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<()> {
+        let unit = self.get_mut();
+        unit.shared.record_poll(unit.task_id);
+        let previous = tls::replace_current(Some(unit.context_id));
+        let _epoch = tls::bump_epoch();
+        let polled = panic::catch_unwind(AssertUnwindSafe(|| match &mut unit.body {
+            TaskBody::Callback(slot) => {
+                if let Some(callback) = slot.take() {
+                    callback();
+                }
+                Poll::Ready(())
+            }
+            TaskBody::Future(future) => future.as_mut().poll(context),
+        }));
+        tls::replace_current(previous);
+        unit.shared.record_restore(previous);
+        match polled {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(())) => {
+                unit.release();
+                Poll::Ready(())
+            }
+            Err(payload) => {
+                unit.shared
+                    .report_panic(unit.context_id, panic_message(&payload));
+                unit.release();
+                Poll::Ready(())
+            }
+        }
     }
 }
 
 pub(crate) struct Shared {
     reactor_count: usize,
     capacity: usize,
-    manual: bool,
     fail_at: Option<usize>,
     next_context: AtomicU64,
     next_rr: AtomicUsize,
@@ -120,12 +152,7 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    pub(crate) fn new(
-        reactor_count: usize,
-        capacity: usize,
-        manual: bool,
-        fail_at: Option<usize>,
-    ) -> Arc<Self> {
+    pub(crate) fn new(reactor_count: usize, capacity: usize, fail_at: Option<usize>) -> Arc<Self> {
         let slots = (0..reactor_count).map(|_| Slot::new()).collect();
         let notify = (0..reactor_count)
             .map(|_| Arc::new(Notify::new()))
@@ -133,7 +160,6 @@ impl Shared {
         Arc::new(Self {
             reactor_count,
             capacity,
-            manual,
             fail_at,
             next_context: AtomicU64::new(1),
             next_rr: AtomicUsize::new(0),
@@ -149,10 +175,6 @@ impl Shared {
                 startup_failed: false,
                 alive: 0,
                 started: 0,
-                credits: vec![0; reactor_count],
-                #[cfg(test)]
-                turn_done: vec![0; reactor_count],
-                current_turn: vec![0; reactor_count],
                 thread_ids: vec![None; reactor_count],
                 joins: Vec::new(),
                 last_restore: None,
@@ -275,7 +297,7 @@ impl Shared {
     }
 
     pub(crate) fn enqueue_local(
-        &self,
+        self: &Arc<Self>,
         reactor: usize,
         context: u64,
         body: LocalBody,
@@ -303,6 +325,7 @@ impl Shared {
             seq,
             body,
         });
+        self.drain(reactor);
         self.notify[reactor].notify_one();
         Ok(())
     }
@@ -331,28 +354,6 @@ impl Shared {
     #[cfg(test)]
     pub(crate) fn events(&self) -> Vec<SchedEvent> {
         self.lock().events.clone()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn drive_turn(&self) {
-        let start = {
-            let mut state = self.lock();
-            let start = state.turn_done.clone();
-            for credit in &mut state.credits {
-                *credit += 1;
-            }
-            start
-        };
-        self.notify_all();
-        let mut state = self.lock();
-        while state
-            .turn_done
-            .iter()
-            .zip(start.iter())
-            .any(|(done, was)| done == was)
-        {
-            state = self.wait(state);
-        }
     }
 
     pub(crate) fn shutdown(&self, deadline: Duration) -> Result<ShutdownOutcome, RuntimeError> {
@@ -434,106 +435,43 @@ impl Shared {
     pub(crate) async fn run_loop(self: &Arc<Self>, reactor: usize) {
         loop {
             let notified = self.notify[reactor].notified();
-            match self.plan(reactor) {
-                Action::Exit => {
-                    drop(notified);
-                    self.drop_remaining(reactor);
-                    break;
-                }
-                Action::Wait => notified.await,
-                Action::Turn => {
-                    drop(notified);
-                    self.run_turn(reactor);
-                    self.complete_turn(reactor);
-                }
+            if self.grace() {
+                self.drop_unspawned(reactor);
+                break;
             }
+            let spawned = self.drain(reactor);
+            if self.stop_requested() && self.idle(reactor) {
+                break;
+            }
+            if spawned > 0 {
+                drop(notified);
+                tokio::task::yield_now().await;
+                continue;
+            }
+            notified.await;
         }
     }
 
-    fn plan(&self, reactor: usize) -> Action {
-        let local_pending = tls::local_len() > 0;
-        let mut state = self.lock();
-        if state.grace {
-            return Action::Exit;
-        }
+    fn grace(&self) -> bool {
+        self.lock().grace
+    }
+
+    fn idle(&self, reactor: usize) -> bool {
+        let state = self.lock();
         let slot = &state.slots[reactor];
-        let idle = slot.live.is_empty() && slot.admission.is_empty() && !local_pending;
-        if state.stop && idle {
-            return Action::Exit;
-        }
-        if self.manual {
-            if state.credits[reactor] == 0 {
-                return Action::Wait;
-            }
-            state.credits[reactor] -= 1;
-            return Action::Turn;
-        }
-        let has_work = !slot.ready.is_empty() || !slot.admission.is_empty() || local_pending;
-        if has_work { Action::Turn } else { Action::Wait }
+        slot.admission.is_empty() && tls::local_len() == 0 && slot.permits == 0
     }
 
-    fn run_turn(self: &Arc<Self>, reactor: usize) {
-        let turn = {
-            let mut state = self.lock();
-            state.current_turn[reactor] += 1;
-            state.current_turn[reactor]
-        };
-        let snapshot = {
-            let mut state = self.lock();
-            let slot = &mut state.slots[reactor];
-            let batch: Vec<u64> = slot.ready.drain(..).collect();
-            for id in &batch {
-                slot.queued.remove(id);
-            }
-            batch
-        };
-        for task_id in snapshot {
-            self.poll_one(reactor, task_id, turn);
+    fn drain(self: &Arc<Self>, reactor: usize) -> usize {
+        let mut spawned = 0;
+        while let Some(install) = self.take_next(reactor) {
+            self.spawn_one(reactor, install);
+            spawned += 1;
         }
-        if let Some(install) = self.take_admission(reactor) {
-            self.install(reactor, install, turn);
-        }
+        spawned
     }
 
-    fn poll_one(self: &Arc<Self>, reactor: usize, task_id: u64, turn: u64) {
-        let Some(mut task) = tls::remove_task(task_id) else {
-            return;
-        };
-        self.record_poll(turn, task_id);
-        let previous = tls::replace_current(Some(task.context_id));
-        let _epoch = tls::bump_epoch();
-        let waker = Waker::from(Arc::new(TaskWaker {
-            shared: Arc::clone(self),
-            reactor,
-            task: task_id,
-        }));
-        let mut context = TaskContext::from_waker(&waker);
-        let polled = panic::catch_unwind(AssertUnwindSafe(|| match &mut task.body {
-            TaskBody::Callback(slot) => {
-                if let Some(callback) = slot.take() {
-                    callback();
-                }
-                Poll::Ready(())
-            }
-            TaskBody::Future(future) => future.as_mut().poll(&mut context),
-        }));
-        tls::replace_current(previous);
-        self.record_restore(previous);
-        match polled {
-            Ok(Poll::Pending) => tls::insert_task(task),
-            Ok(Poll::Ready(())) => {
-                self.retire(reactor, task_id);
-                drop(task);
-            }
-            Err(payload) => {
-                self.report_panic(task.context_id, panic_message(&payload));
-                self.retire(reactor, task_id);
-                drop(task);
-            }
-        }
-    }
-
-    fn take_admission(&self, reactor: usize) -> Option<Install> {
+    fn take_next(self: &Arc<Self>, reactor: usize) -> Option<Install> {
         let local_seq = tls::local_front_seq();
         let mut state = self.lock();
         let shared_seq = state.slots[reactor].admission.front().map(|job| job.seq);
@@ -554,97 +492,74 @@ impl Shared {
         }
     }
 
-    fn install(&self, reactor: usize, install: Install, turn: u64) {
+    fn spawn_one(self: &Arc<Self>, reactor: usize, install: Install) {
         let (task_id, context_id, body) = match install {
             Install::Send(job) => (job.task_id, job.context_id, send_body(job.body)),
             Install::Local(job) => (job.task_id, job.context_id, local_body(job.body)),
         };
-        tls::insert_task(Task {
-            id: task_id,
+        self.record_spawn(task_id);
+        tokio::task::spawn_local(Unit {
+            task_id,
             context_id,
             body,
+            permit: true,
+            shared: Arc::clone(self),
+            reactor,
         });
-        let mut state = self.lock();
-        let slot = &mut state.slots[reactor];
-        slot.live.insert(task_id);
-        if slot.queued.insert(task_id) {
-            slot.ready.push_back(task_id);
-        }
-        #[cfg(test)]
-        state.events.push(SchedEvent {
-            turn,
-            kind: SchedKind::Spawn { task: task_id },
-        });
-        #[cfg(not(test))]
-        let _ = turn;
     }
 
-    fn wake_task(&self, reactor: usize, task: u64) {
+    fn release_permit(&self, reactor: usize) {
         {
             let mut state = self.lock();
-            if state.grace {
-                return;
-            }
             let slot = &mut state.slots[reactor];
-            if slot.live.contains(&task) && slot.queued.insert(task) {
-                slot.ready.push_back(task);
-            }
+            slot.permits = slot.permits.saturating_sub(1);
         }
         self.notify[reactor].notify_one();
     }
 
-    fn retire(&self, reactor: usize, task_id: u64) {
-        let mut state = self.lock();
-        let slot = &mut state.slots[reactor];
-        slot.ready.retain(|id| *id != task_id);
-        slot.queued.remove(&task_id);
-        if slot.live.remove(&task_id) {
-            slot.permits = slot.permits.saturating_sub(1);
-        }
-    }
-
-    fn drop_remaining(&self, reactor: usize) {
+    fn drop_unspawned(&self, reactor: usize) {
         let local_jobs = tls::drain_local();
-        let tasks: Vec<Task> = tls::task_ids()
-            .into_iter()
-            .filter_map(tls::remove_task)
-            .collect();
         let send_jobs: Vec<SendJob> = {
             let mut state = self.lock();
             state.slots[reactor].admission.drain(..).collect()
         };
+        let dropped = local_jobs.len() + send_jobs.len();
         drop(local_jobs);
-        drop(tasks);
         drop(send_jobs);
         tls::clear_locals();
-        let mut state = self.lock();
-        let slot = &mut state.slots[reactor];
-        slot.ready.clear();
-        slot.queued.clear();
-        slot.live.clear();
-        slot.permits = 0;
+        if dropped > 0 {
+            let mut state = self.lock();
+            let slot = &mut state.slots[reactor];
+            slot.permits = slot.permits.saturating_sub(dropped);
+        }
     }
 
-    fn complete_turn(&self, reactor: usize) {
+    fn record_spawn(&self, task: u64) {
         #[cfg(test)]
         {
-            self.lock().turn_done[reactor] += 1;
+            let mut state = self.lock();
+            let turn = state.events.len() as u64;
+            state.events.push(SchedEvent {
+                turn,
+                kind: SchedKind::Spawn { task },
+            });
         }
         #[cfg(not(test))]
-        let _ = reactor;
-        self.cv.notify_all();
+        let _ = task;
     }
 
-    fn record_poll(&self, turn: u64, task: u64) {
+    fn record_poll(&self, task: u64) {
         #[cfg(test)]
-        self.lock().events.push(SchedEvent {
-            turn,
-            kind: SchedKind::Poll { task },
-        });
-        #[cfg(not(test))]
         {
-            let _ = (turn, task);
+            let mut state = self.lock();
+            let turn = state.events.len() as u64;
+            state.events.push(SchedEvent {
+                turn,
+                kind: SchedKind::Poll { task },
+            });
         }
+        #[cfg(not(test))]
+        let _ = task;
     }
 
     fn record_restore(&self, restored: Option<u64>) {
