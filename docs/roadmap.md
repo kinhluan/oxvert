@@ -77,5 +77,5 @@ M0 code starts in a separate plan after all of the following are true:
 - [x] `docs/upstream/vertx-pin.md` names a verified tag and commit
 - [x] RFC-0000, RFC-0001, RFC-0003, and RFC-0005 exist as Draft
 - [x] RFC-0100 and RFC-0101 exist and their design sections are still unwritten
-- [ ] Workspace `cargo test --workspace` passes
+- [x] Workspace `cargo test --workspace` passes
 - [ ] A reviewer accepts the runtime and context contracts

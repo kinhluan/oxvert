@@ -1,0 +1,10 @@
+[package]
+name = "oxvert"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+oxvert-core = { path = "../oxvert-core" }
+oxvert-eventbus = { path = "../oxvert-eventbus" }
