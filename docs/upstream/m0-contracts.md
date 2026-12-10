@@ -1,0 +1,69 @@
+# Vert.x 5.2.4 behavior relevant to M0
+
+Evidence from commit `52484be1a68f5edf858809e093ef98453af434e5` (tag `5.2.4`). Paths are relative to that repository. Line numbers name the place the observation was read. This note does not choose OxVert behavior.
+
+## Execution model
+
+`ThreadingModel` says event-loop tasks are scheduled on the event-loop thread, worker tasks on a platform-thread worker pool, and virtual-thread tasks on a virtual thread (`vertx-core/src/main/java/io/vertx/core/ThreadingModel.java:22-33`).
+
+`ContextImpl` stores its `EventLoopExecutor` in a `final` field set by the constructor (`vertx-core/src/main/java/io/vertx/core/impl/ContextImpl.java:45`, `54-66`). `EventLoopExecutor` holds one Netty `EventLoop` and runs commands with `eventLoop.execute` (`vertx-core/src/main/java/io/vertx/core/impl/EventLoopExecutor.java:23-40`).
+
+`VertxImpl.createContext` builds that pair from the `EventLoop` argument (`vertx-core/src/main/java/io/vertx/core/impl/VertxImpl.java:587-615`). A context created without an existing Vert.x thread receives `nettyEventLoopGroup().next()` (`VertxImpl.java:483-485`). A context created from a non-Vert.x thread may instead reuse `stickyEventLoop()`, which caches an event loop chosen with `eventLoopGroup.next()` under the current thread id (`VertxImpl.java:501-502`, `537-551`). A duplicate context delegates `executor()` and `nettyEventLoop()` to the wrapped context (`vertx-core/src/main/java/io/vertx/core/impl/DuplicatedContext.java:83-94`).
+
+## Context ordering
+
+`Context.runOnContext` is documented as running the action asynchronously on the same context, some time after the current execution has completed (`vertx-core/src/main/java/io/vertx/core/Context.java:101-105`). `ContextInternal.runOnContext` implements that by `executor().execute` (`vertx-core/src/main/java/io/vertx/core/internal/ContextInternal.java:50-51`).
+
+`ContextBase.execute` runs the task inline when `executor().inThread()` is already true, and otherwise schedules it (`vertx-core/src/main/java/io/vertx/core/impl/ContextBase.java:94-98`). `emit` follows the same split and reports exceptions from the inline call (`ContextBase.java:78-90`).
+
+No Rust-style await point appears in these types. A second task on the same event loop is a separately scheduled `Runnable`. Re-entry is possible when code calls `execute` while already on the context executor, because that path runs inline.
+
+## Context-local state
+
+Each `ContextBase` has its own `Object[] locals` (`vertx-core/src/main/java/io/vertx/core/impl/ContextBase.java:27-30`). `getLocal` and `putLocal` index that array (`ContextBase.java:43-69`). `ContextImpl.duplicate` constructs a `DuplicatedContext` with a new array (`ContextImpl.java:202-203`). `ContextImpl.contextData` lazily creates a `ConcurrentHashMap` on that context instance (`ContextImpl.java:170-175`).
+
+## Blocking
+
+`Context.executeBlocking` documents execution on a worker-pool thread and completion of the returned future on the original context (`Context.java:108-132`). The default overload requests ordered execution (`Context.java:141-142`).
+
+`ContextImpl.executeBlocking` passes the context's `executeBlockingTasks` queue when `ordered` is true and passes `null` otherwise (`ContextImpl.java:127-128`). `ExecuteBlocking.executeBlocking` runs the callable inside `WorkerTask.execute` on `workerPool.executor()`, or through `TaskQueue.execute` when a queue is present (`vertx-core/src/main/java/io/vertx/core/impl/ExecuteBlocking.java:25-58`). A rejected pool fails the promise with `RejectedExecutionException` (`ExecuteBlocking.java:46-63`).
+
+`FutureImpl.completeInternal` publishes the result under the future's own lock, then calls `emitResult` outside that lock (`vertx-core/src/main/java/io/vertx/core/impl/future/FutureImpl.java:126-138`). `FutureBase.emitResult` schedules `context.execute` when the caller is not already running on the context (`vertx-core/src/main/java/io/vertx/core/impl/future/FutureBase.java:81-83`). For an event-loop context, that schedule is `EventLoop.execute` (`EventLoopExecutor.java:39-40`).
+
+## Deployment lifecycle
+
+The public verticle hooks are `init`, `start(Promise<Void>)`, and `stop(Promise<Void>)` (`vertx-core/src/main/java/io/vertx/core/Verticle.java:49-73`). This tree has no public enum with the states CREATED, STARTING, RUNNING, STOPPING, STOPPED, and FAILED.
+
+`DeploymentContextImpl` uses three int states: `ST_DEPLOYED`, `ST_UNDEPLOYING`, and `ST_UNDEPLOYED` (`vertx-core/src/main/java/io/vertx/core/impl/deployment/DefaultDeploymentManager.java:166-172`). `deploy` inserts the deployment into a map, calls `deployment.deploy`, and on success publishes it (`DefaultDeploymentManager.java:126-154`). On failure it calls `rollback` (`DefaultDeploymentManager.java:155-158`). `rollback` moves the state to `ST_UNDEPLOYING`, undeploys children, then sets `ST_UNDEPLOYED` and calls `deployment.cleanup` (`DefaultDeploymentManager.java:183-194`).
+
+## Cleanup
+
+`undeploy` refuses a second undeploy once the state is `ST_UNDEPLOYED` (`DefaultDeploymentManager.java:216-218`). Otherwise it undeploys children first (`DefaultDeploymentManager.java:220-223`, `202-210`), then calls `deployment.undeploy()`, removes the deployment id, and calls `deployment.cleanup` (`DefaultDeploymentManager.java:225-232`).
+
+`ContextInternal.addCloseHook` adds the hook to the context close future (`ContextInternal.java:498-499`). `ContextImpl.close` closes that future when it is not the owner future, then shuts down the ordered blocking queue on the context event loop, and also shuts down a worker executor's queue when the context executor is a `WorkerExecutor` (`ContextImpl.java:75-86`).
+
+Instance shutdown closes worker pools before `eventLoopGroup.shutdownGracefully(0, 10, TimeUnit.SECONDS)` (`VertxImpl.java:929-950`). That quiet period and timeout are shutdown arguments in this method. This note does not generalize them into an OxVert policy.
+
+## Same-context request/reply
+
+`MessageImpl.reply` sends a reply message when a reply address exists (`vertx-core/src/main/java/io/vertx/core/eventbus/impl/MessageImpl.java:102-106`). The method does not take a lock. `FutureImpl.completeInternal` holds its lock only while it stores the result and takes the listener list (`FutureImpl.java:126-135`). `TaskQueue.execute` holds `synchronized (tasks)` while it submits the runner and enqueues the task (`vertx-core/src/main/java/io/vertx/core/impl/TaskQueue.java:132-146`). That queue lock is the ordered-worker queue, and the callable body cited above runs in `WorkerTask.execute`, which is outside `TaskQueue.execute`.
+
+## Non-findings
+
+- No `Send` / `!Send` distinction exists in the Java types read here.
+- No single written assignment policy covers every context. The traced paths are `EventLoopGroup.next()` and the sticky cache in `stickyEventLoop`.
+- Event-loop queue saturation and a reject-versus-wait policy for `EventLoop.execute` were not specified in the files read here. The traced rejection path is the worker pool's `RejectedExecutionException`.
+- Panic and unwind policy were not found. The traced failure path reports a throwable through `ContextImpl.reportException` (`ContextImpl.java:178-187`).
+- The 4.5.37 tree was not checked out. Behavior above is 5.2.4 only.
+- Whether a worker-context `executeBlocking` completion stays on a worker executor or hops to the paired event loop was not fully traced past `context.execute`.
+
+## Open decisions
+
+| Concept decision | Upstream evidence | OxVert decision |
+|---|---|---|
+| Async context serialization | Context ordering | undecided |
+| Reactor assignment | Execution model | undecided |
+| Send / !Send | Non-findings | undecided |
+| Queue saturation | Non-findings | undecided |
+| Shutdown | Cleanup | undecided |
+| Panic isolation | Non-findings | undecided |
