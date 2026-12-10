@@ -56,7 +56,7 @@ TCP, HTTP, a Vert.x bridge, a distributed bus, production hardening, and Bazel a
 
 | Decision | Current direction |
 |---|---|
-| Upstream baseline | Vert.x 5.x; exact tag and commit pending |
+| Upstream baseline | Vert.x 5.2.4, commit 52484be1a68f5edf858809e093ef98453af434e5, recorded in docs/upstream/vertx-pin.md. RFC-0002 has not written the compatibility matrix |
 | Async context serialization | Critical unresolved semantic choice |
 | Reactor assignment | Candidate round-robin; load and fairness policy open |
 | Send / !Send API | Define local versus cross-thread handles |
@@ -74,8 +74,8 @@ TCP, HTTP, a Vert.x bridge, a distributed bus, production hardening, and Bazel a
 
 M0 code starts in a separate plan after all of the following are true:
 
-- [ ] `docs/upstream/vertx-pin.md` names a verified tag and commit
-- [ ] RFC-0000, RFC-0001, RFC-0003, and RFC-0005 exist as Draft
-- [ ] RFC-0100 and RFC-0101 exist and their design sections are still unwritten
+- [x] `docs/upstream/vertx-pin.md` names a verified tag and commit
+- [x] RFC-0000, RFC-0001, RFC-0003, and RFC-0005 exist as Draft
+- [x] RFC-0100 and RFC-0101 exist and their design sections are still unwritten
 - [ ] Workspace `cargo test --workspace` passes
 - [ ] A reviewer accepts the runtime and context contracts
