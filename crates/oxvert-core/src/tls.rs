@@ -47,8 +47,9 @@ pub(crate) fn with_locals<R>(id: u64, f: impl FnOnce(&mut LocalMap) -> R) -> Res
     })
 }
 
-pub(crate) fn clear_locals() {
-    LOCALS.with(|locals| locals.borrow_mut().clear());
+/// Moves every context map out of this reactor. The caller drops each map.
+pub(crate) fn take_all_locals() -> Vec<(u64, LocalMap)> {
+    LOCALS.with(|locals| locals.borrow_mut().drain().collect())
 }
 
 /// Removes one context map. `Err` means the reactor is already lending some map.

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 use crate::job::{self, LocalBody, SendBody, SendJob, TaskBody};
+use crate::locals::LocalMap;
 use crate::runtime::{PanicReport, RuntimeError, ShutdownOutcome};
 use crate::tls;
 
@@ -73,6 +74,9 @@ struct State {
     started: usize,
     thread_ids: Vec<Option<ThreadId>>,
     joins: Vec<std::thread::JoinHandle<()>>,
+    /// Panics whose context state was already gone, plus reactor-thread failures.
+    /// A thread failure uses context id 0.
+    detached_panics: Vec<(u64, PanicReport)>,
     #[cfg(test)]
     last_restore: Option<Option<u64>>,
     /// Current context observed while dropping context maps at reactor exit.
@@ -333,6 +337,12 @@ pub(crate) struct Shared {
     /// Stored with `Release` while `mu` is held. The reactor loop loads them with `Acquire`.
     stop: AtomicBool,
     grace: AtomicBool,
+    /// One flag per reactor. Set when that thread panics, before it is joined.
+    failed: Vec<AtomicBool>,
+    /// The thread-panic message has already been stored in `detached_panics`.
+    reported: Vec<AtomicBool>,
+    #[cfg(test)]
+    bomb: Vec<AtomicBool>,
     cv: Condvar,
     notify: Vec<Arc<Notify>>,
 }
@@ -360,6 +370,10 @@ impl Shared {
             slots,
             stop: AtomicBool::new(false),
             grace: AtomicBool::new(false),
+            failed: (0..reactor_count).map(|_| AtomicBool::new(false)).collect(),
+            reported: (0..reactor_count).map(|_| AtomicBool::new(false)).collect(),
+            #[cfg(test)]
+            bomb: (0..reactor_count).map(|_| AtomicBool::new(false)).collect(),
             notify,
             cv: Condvar::new(),
             mu: Mutex::new(State {
@@ -369,6 +383,7 @@ impl Shared {
                 started: 0,
                 thread_ids: vec![None; reactor_count],
                 joins: Vec::new(),
+                detached_panics: Vec::new(),
                 #[cfg(test)]
                 last_restore: None,
                 #[cfg(test)]
@@ -452,7 +467,7 @@ impl Shared {
             drop(state);
             self.notify_all();
             self.wait_until_idle();
-            self.join_handles();
+            let _ = self.join_handles();
             Err(())
         } else {
             Ok(())
@@ -524,6 +539,9 @@ impl Shared {
         state: &Arc<ContextState>,
         push: impl FnOnce(u64, u64, Arc<ContextState>, &mut Slot),
     ) -> Result<(), RuntimeError> {
+        if self.reactor_failed(state.reactor) {
+            return Err(RuntimeError::Failed);
+        }
         if self.stop.load(Ordering::Acquire) {
             return Err(RuntimeError::Rejected);
         }
@@ -534,11 +552,14 @@ impl Shared {
         let task_id = self.next_task.fetch_add(1, Ordering::Relaxed);
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
         let mut slot = self.slot(state.reactor);
-        if self.stop.load(Ordering::Acquire) || slot.permits >= self.capacity {
-            let rejected = self.stop.load(Ordering::Acquire);
+        let failed = self.reactor_failed(state.reactor);
+        let rejected = self.stop.load(Ordering::Acquire);
+        if failed || rejected || slot.permits >= self.capacity {
             drop(slot);
             self.finish_rollback(state, state.end_unit());
-            return Err(if rejected {
+            return Err(if failed {
+                RuntimeError::Failed
+            } else if rejected {
                 RuntimeError::Rejected
             } else {
                 RuntimeError::AdmissionFull
@@ -596,7 +617,7 @@ impl Shared {
             }
             alive
         };
-        let mut reports = Vec::new();
+        let mut reports = self.lock().detached_panics.clone();
         for state in states {
             reports.extend(state.panic_list());
         }
@@ -633,8 +654,7 @@ impl Shared {
             let state = self.lock();
             if state.alive == 0 {
                 drop(state);
-                self.join_handles();
-                return Ok(ShutdownOutcome::Stopped);
+                return self.stopped();
             }
             if !self.stop.load(Ordering::Acquire) {
                 self.stop.store(true, Ordering::Release);
@@ -645,8 +665,7 @@ impl Shared {
             let state = self.lock();
             if state.alive == 0 {
                 drop(state);
-                self.join_handles();
-                return Ok(ShutdownOutcome::Stopped);
+                return self.stopped();
             }
             let now = Instant::now();
             if now >= deadline_at {
@@ -659,8 +678,7 @@ impl Shared {
             let (state, timed_out) = self.wait_timeout(state, deadline_at - now);
             if state.alive == 0 {
                 drop(state);
-                self.join_handles();
-                return Ok(ShutdownOutcome::Stopped);
+                return self.stopped();
             }
             if timed_out {
                 self.grace.store(true, Ordering::Release);
@@ -677,8 +695,7 @@ impl Shared {
         }
         self.notify_all();
         self.wait_until_idle();
-        self.join_handles();
-        Ok(ShutdownOutcome::Stopped)
+        self.stopped()
     }
 
     pub(crate) fn drop_owner(&self) {
@@ -689,7 +706,7 @@ impl Shared {
             let state = self.lock();
             if state.alive == 0 {
                 drop(state);
-                self.join_handles();
+                let _ = self.join_handles();
                 return;
             }
             if !self.stop.load(Ordering::Acquire) {
@@ -699,11 +716,15 @@ impl Shared {
         }
         self.notify_all();
         self.wait_until_idle();
-        self.join_handles();
+        let _ = self.join_handles();
     }
 
     pub(crate) async fn run_loop(self: &Arc<Self>, reactor: usize) {
         loop {
+            #[cfg(test)]
+            if self.bomb[reactor].load(Ordering::Acquire) {
+                panic!("reactor-bomb");
+            }
             let notified = self.notify[reactor].notified();
             if self.grace() {
                 self.drop_unspawned(reactor);
@@ -871,7 +892,9 @@ impl Shared {
             && tls::reactor() == Some(reactor)
             && let Ok(map) = tls::try_remove_locals(context)
         {
-            drop(map);
+            if let Some(map) = map {
+                self.drop_locals(context, map);
+            }
             return;
         }
         self.slot(reactor).clears.push(context);
@@ -886,7 +909,8 @@ impl Shared {
         let mut retry = Vec::new();
         for id in ids {
             match tls::try_remove_locals(id) {
-                Ok(map) => drop(map),
+                Ok(Some(map)) => self.drop_locals(id, map),
+                Ok(None) => {}
                 Err(()) => retry.push(id),
             }
         }
@@ -929,11 +953,94 @@ impl Shared {
         }
     }
 
-    pub(crate) fn join_handles(&self) {
+    fn stopped(&self) -> Result<ShutdownOutcome, RuntimeError> {
+        self.join_handles().map(|()| ShutdownOutcome::Stopped)
+    }
+
+    pub(crate) fn join_handles(&self) -> Result<(), RuntimeError> {
         let joins = std::mem::take(&mut self.lock().joins);
-        for handle in joins {
-            let _ = handle.join();
+        for (index, handle) in joins.into_iter().enumerate() {
+            if let Err(payload) = handle.join() {
+                self.record_thread_panic(index, &payload);
+            }
         }
+        if self.any_reactor_failed() {
+            Err(RuntimeError::Failed)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn mark_reactor_failed(&self, reactor: usize) {
+        self.failed[reactor].store(true, Ordering::Release);
+    }
+
+    /// Records one reactor-thread panic. A second report for the same reactor is skipped.
+    pub(crate) fn record_thread_panic(
+        &self,
+        reactor: usize,
+        payload: &Box<dyn std::any::Any + Send>,
+    ) {
+        self.mark_reactor_failed(reactor);
+        if self.reported[reactor].swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let message = format!("reactor {reactor} panicked: {}", panic_message(payload));
+        self.push_detached(0, message);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arm_bomb(&self, reactor: usize) {
+        self.bomb[reactor].store(true, Ordering::Release);
+        self.notify[reactor].notify_one();
+    }
+
+    fn reactor_failed(&self, reactor: usize) -> bool {
+        self.failed[reactor].load(Ordering::Acquire)
+    }
+
+    fn any_reactor_failed(&self) -> bool {
+        self.failed.iter().any(|flag| flag.load(Ordering::Acquire))
+    }
+
+    /// Drops one context map. A panicking value is reported and the remaining values still drop.
+    pub(crate) fn drop_locals(&self, id: u64, map: LocalMap) {
+        for value in map.into_values() {
+            let dropped = panic::catch_unwind(AssertUnwindSafe(|| drop(value)));
+            if let Err(payload) = dropped {
+                let message = panic_message(&payload);
+                let again = panic::catch_unwind(AssertUnwindSafe(|| drop(payload)));
+                self.report_local_panic(id, message);
+                if let Err(again) = again {
+                    let message = panic_message(&again);
+                    let _ = panic::catch_unwind(AssertUnwindSafe(|| drop(again)));
+                    self.report_local_panic(id, message);
+                }
+            }
+        }
+    }
+
+    fn report_local_panic(&self, id: u64, message: String) {
+        let state = {
+            let registry = self.registry();
+            registry.get(&id).and_then(|weak| weak.upgrade())
+        };
+        if let Some(state) = state {
+            state.report_panic(message);
+            return;
+        }
+        self.push_detached(id, message);
+    }
+
+    fn push_detached(&self, context_id: u64, message: String) {
+        let seq = self.next_panic.fetch_add(1, Ordering::Relaxed);
+        self.lock().detached_panics.push((
+            seq,
+            PanicReport {
+                context_id,
+                message,
+            },
+        ));
     }
 }
 

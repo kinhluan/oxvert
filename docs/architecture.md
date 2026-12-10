@@ -59,7 +59,7 @@ Dropping a context handle does not close the context. Explicit close rejects new
 
 Shutdown stops admission and allows work until the caller's deadline. A timeout stops waiting and signals cancellation; it is not proof of thread exit. Join waits for exit. Owner Drop requests immediate stop if needed, then joins without a deadline. A surviving submit handle does not keep the reactor running. Tasks are dropped before remaining local maps; both run on the reactor thread. Drop cannot force a non-returning user poll/destructor to stop.
 
-Poll, callback, and destructor panics are caught in `run_in_context`, reported, and the previous current context is restored. The unit still ends. A panic while dropping the panic payload is caught on that path and reported as well. Abort builds terminate the process. A destructor that never returns still blocks the reactor. Panic isolation is not a blanket guarantee for all user code.
+Poll, callback, and task-destructor panics are caught in `run_in_context`, reported, and the previous current context is restored. The unit still ends. A panic while dropping the panic payload is caught on that path and reported as well. A panic while dropping a context-local value is caught during close and shutdown cleanup, reported on that context, and the other values in the map still drop. The reactor keeps running. A panic that still escapes the reactor thread marks that reactor failed. Later submissions for its contexts return `Failed`, and `shutdown` or `join` returns that error. Abort builds terminate the process. A destructor that never returns still blocks the reactor. Panic isolation is not a blanket guarantee for all user code.
 
 The destructor-panic gap in the [architecture review](reviews/2026-12-10-current-architecture-review.md) was fixed in `12b297f`. `FinishUnit` and `RestoreCurrent` run when the future destructor panics. The review text stays as it was written; its Disposition section records the fix.
 
@@ -67,7 +67,7 @@ The destructor-panic gap in the [architecture review](reviews/2026-12-10-current
 
 Cargo owns Cargo.lock and remains the compatibility path. Bazel/Bzlmod/rules_rust builds and tests the three crates beside Cargo, with a separate generated dependency lock. `rust-toolchain.toml` and `MODULE.bazel` pin Rust 1.99.1. The boundary checker reads Cargo metadata and the three `BUILD.bazel` files. Bazel covers the facade integration test and the runtime example. Remote cache and remote execution are not configured. See [RFC-0003](rfc/0003-architecture-module-boundaries.md) for the current build direction.
 
-At this snapshot, Cargo passes 49 core tests, the facade integration test, and one package-name test in each crate. Format and Clippy pass. The boundary checker has 31 tests. These counts describe this revision, not future coverage or performance. Benchmark methodology is [RFC-0600](rfc/0600-benchmark-methodology.md), currently Proposed; no baseline results are claimed.
+At this snapshot, Cargo passes 52 core tests, the facade integration test, and one package-name test in each crate. Format and Clippy pass. The boundary checker has 31 tests. These counts describe this revision, not future coverage or performance. Benchmark methodology is [RFC-0600](rfc/0600-benchmark-methodology.md), currently Proposed; no baseline results are claimed.
 
 ## Known limits and next decisions
 

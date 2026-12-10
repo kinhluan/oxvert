@@ -1846,6 +1846,120 @@ fn same_context_request_reply_completes() {
     assert!(runtime.panic_reports().is_empty());
 }
 
+struct PanicLocal;
+
+impl Drop for PanicLocal {
+    fn drop(&mut self) {
+        panic!("local-drop-panic");
+    }
+}
+
+fn install_panicking_local(
+    runtime: &Runtime,
+) -> (crate::ContextSend, u64, Arc<Mutex<Vec<&'static str>>>) {
+    let seed = runtime.create_context();
+    let send = Arc::new(Mutex::new(None));
+    let id = Arc::new(AtomicU64::new(0));
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let stored = Arc::new(AtomicBool::new(false));
+    seed.run_on_context({
+        let send = Arc::clone(&send);
+        let id = Arc::clone(&id);
+        let kept = Arc::clone(&kept);
+        let stored = Arc::clone(&stored);
+        move || {
+            let context = Context::create_on_reactor().unwrap();
+            let body = context.clone();
+            context
+                .run_on_context(move || {
+                    body.with_locals(|map| {
+                        map.insert(LogDrop {
+                            log: Arc::clone(&kept),
+                            label: "kept",
+                        });
+                        map.insert(PanicLocal);
+                    })
+                    .unwrap();
+                    id.store(body.id(), Ordering::SeqCst);
+                    *send.lock().unwrap() = Some(body.send());
+                    stored.store(true, Ordering::SeqCst);
+                })
+                .unwrap();
+        }
+    })
+    .unwrap();
+    drive_until(runtime, || stored.load(Ordering::SeqCst));
+    let send = send.lock().unwrap().take().unwrap();
+    (send, id.load(Ordering::SeqCst), kept)
+}
+
+#[test]
+fn local_drop_panic_on_close_is_reported_and_reactor_lives() {
+    let runtime = auto(1, 4);
+    let (send, id, kept) = install_panicking_local(&runtime);
+    let other = runtime.create_context();
+    let ran = Arc::new(AtomicBool::new(false));
+    send.close().unwrap();
+    drive_until(&runtime, || {
+        runtime
+            .panic_reports()
+            .iter()
+            .any(|report| report.message.contains("local-drop-panic"))
+            && kept.lock().unwrap().contains(&"kept")
+    });
+    assert!(runtime.reactors_alive() >= 1);
+    assert_eq!(send.spawn(async {}), Err(RuntimeError::Closed));
+    other
+        .execute({
+            let ran = Arc::clone(&ran);
+            move || ran.store(true, Ordering::SeqCst)
+        })
+        .unwrap();
+    drive_until(&runtime, || ran.load(Ordering::SeqCst));
+    let reports = runtime.panic_reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].context_id, id);
+    assert!(reports[0].message.contains("local-drop-panic"));
+    assert_eq!(
+        runtime.shutdown(Duration::from_secs(2)).unwrap(),
+        ShutdownOutcome::Stopped
+    );
+}
+
+#[test]
+fn local_drop_panic_on_shutdown_is_reported() {
+    let runtime = auto(1, 4);
+    let (send, id, kept) = install_panicking_local(&runtime);
+    assert_eq!(
+        runtime.shutdown(Duration::from_secs(2)).unwrap(),
+        ShutdownOutcome::Stopped
+    );
+    assert_eq!(runtime.reactors_alive(), 0);
+    assert!(kept.lock().unwrap().contains(&"kept"));
+    let reports = runtime.panic_reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].context_id, id);
+    assert!(reports[0].message.contains("local-drop-panic"));
+    assert_eq!(send.spawn(async {}), Err(RuntimeError::Rejected));
+}
+
+#[test]
+fn panicked_reactor_rejects_submission_and_shutdown() {
+    let runtime = auto(1, 4);
+    let context = runtime.create_context();
+    runtime.panic_reactor(0);
+    drive_until(&runtime, || runtime.reactors_alive() == 0);
+    assert_eq!(context.spawn(async {}), Err(RuntimeError::Failed));
+    assert_eq!(
+        runtime.shutdown(Duration::from_secs(2)),
+        Err(RuntimeError::Failed)
+    );
+    let reports = runtime.panic_reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].context_id, 0);
+    assert!(reports[0].message.contains("reactor-bomb"));
+}
+
 trait HasLocals {}
 impl HasLocals for Context {}
 

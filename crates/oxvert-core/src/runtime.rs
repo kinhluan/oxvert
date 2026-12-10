@@ -1,5 +1,6 @@
 use std::fmt;
 use std::marker::PhantomData;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -32,7 +33,10 @@ impl fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
-/// A panic caught at an outermost poll or callback.
+/// A panic caught at an outermost poll, callback, task destructor, or context-local destructor.
+///
+/// `context_id` is 0 when the panic belongs to a reactor thread rather than one context.
+/// Context ids allocated for user contexts start at 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PanicReport {
     pub context_id: u64,
@@ -50,6 +54,8 @@ pub enum RuntimeError {
     LocalsBusy,
     /// The context was closed. Dropping a handle does not close it.
     Closed,
+    /// A reactor thread panicked. Submissions for its contexts are rejected.
+    Failed,
 }
 
 impl fmt::Display for RuntimeError {
@@ -62,6 +68,7 @@ impl fmt::Display for RuntimeError {
             Self::NotOnReactor => "the call is not on this context's reactor thread",
             Self::LocalsBusy => "context locals are already borrowed",
             Self::Closed => "the context is closed",
+            Self::Failed => "a reactor thread panicked",
         };
         formatter.write_str(text)
     }
@@ -156,7 +163,7 @@ impl Builder {
 fn fail_partial(shared: &Arc<Shared>, joins: Vec<JoinHandle<()>>) {
     shared.request_immediate_stop();
     shared.store_joins(joins);
-    shared.join_handles();
+    let _ = shared.join_handles();
 }
 
 fn startup_error(shared: &Shared) -> StartError {
@@ -167,16 +174,34 @@ fn startup_error(shared: &Shared) -> StartError {
 }
 
 fn reactor_main(shared: Arc<Shared>, index: usize) {
-    struct Leave(Arc<Shared>);
+    let reporter = Arc::clone(&shared);
+    let result = panic::catch_unwind(AssertUnwindSafe(|| reactor_body(shared, index)));
+    if let Err(payload) = result {
+        reporter.record_thread_panic(index, &payload);
+        panic::resume_unwind(payload);
+    }
+}
+
+fn reactor_body(shared: Arc<Shared>, index: usize) {
+    struct Leave {
+        shared: Arc<Shared>,
+        index: usize,
+    }
     impl Drop for Leave {
         fn drop(&mut self) {
             tls::set_reactor(None);
             schedule::set_session(None);
-            self.0.thread_left();
+            if thread::panicking() {
+                self.shared.mark_reactor_failed(self.index);
+            }
+            self.shared.thread_left();
         }
     }
 
-    let _leave = Leave(Arc::clone(&shared));
+    let _leave = Leave {
+        shared: Arc::clone(&shared),
+        index,
+    };
     shared.thread_entered(index, thread::current().id());
     tls::set_reactor(Some(index));
     schedule::set_session(Some(Arc::clone(&shared)));
@@ -194,7 +219,6 @@ fn reactor_main(shared: Arc<Shared>, index: usize) {
     shared.report_startup(false);
     // Declared before `local`, so it runs after the LocalSet drops its tasks.
     let _clear_locals = ClearLocals {
-        #[cfg(test)]
         shared: Arc::clone(&shared),
     };
     let local = LocalSet::new();
@@ -206,7 +230,6 @@ fn reactor_main(shared: Arc<Shared>, index: usize) {
 
 /// Drops every context map after the reactor's tasks have been dropped.
 struct ClearLocals {
-    #[cfg(test)]
     shared: Arc<Shared>,
 }
 
@@ -214,7 +237,10 @@ impl Drop for ClearLocals {
     fn drop(&mut self) {
         #[cfg(test)]
         self.shared.note_cleared_current(tls::current());
-        tls::clear_locals();
+        let maps = tls::take_all_locals();
+        for (id, map) in maps {
+            self.shared.drop_locals(id, map);
+        }
     }
 }
 
@@ -284,6 +310,12 @@ impl Runtime {
     #[cfg(test)]
     pub(crate) fn clear_current(&self) -> Option<Option<u64>> {
         self.shared.clear_current()
+    }
+
+    /// Panics this reactor on its next loop turn. The thread failure stays observable.
+    #[cfg(test)]
+    pub(crate) fn panic_reactor(&self, reactor: usize) {
+        self.shared.arm_bomb(reactor);
     }
 }
 

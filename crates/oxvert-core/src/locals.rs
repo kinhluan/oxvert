@@ -17,4 +17,8 @@ impl LocalMap {
             .get(&TypeId::of::<T>())
             .and_then(|value| value.downcast_ref::<T>())
     }
+
+    pub(crate) fn into_values(self) -> impl Iterator<Item = Box<dyn Any>> {
+        self.values.into_values()
+    }
 }
