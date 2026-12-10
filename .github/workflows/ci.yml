@@ -3,10 +3,23 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      stress_rounds:
+        description: "Number of seeds for an extended stress run"
+        default: "20"
+        required: true
+        type: string
+      stress_iterations:
+        description: "Submissions per producer per stress case"
+        default: "4096"
+        required: true
+        type: string
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -25,4 +38,14 @@ jobs:
           chmod +x "$HOME/.local/bin/bazel"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Bazel test
-        run: bazel test //...
+        run: bazel test //... --test_tag_filters=-stress
+      - name: Bazel core stress (always execute)
+        run: bazel test //crates/oxvert:stress --nocache_test_results --test_output=streamed
+      - name: Extended core stress
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          OXVERT_STRESS_ROUNDS: ${{ inputs.stress_rounds }}
+          OXVERT_STRESS_ITERATIONS: ${{ inputs.stress_iterations }}
+        run: |
+          bazel test //crates/oxvert:stress --nocache_test_results --test_output=streamed --test_timeout=900 \
+            --test_env=OXVERT_STRESS_ROUNDS --test_env=OXVERT_STRESS_ITERATIONS

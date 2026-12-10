@@ -45,3 +45,15 @@ sh_test(
         "@bazel_tools//tools/bash/runfiles",
     ],
 )
+
+# The supervisor invokes this test executable again for every child case.
+# Cache is disabled explicitly in CI and in the documented stress commands.
+rust_test(
+    name = "stress",
+    size = "medium",
+    srcs = ["tests/stress.rs"],
+    crate_name = "stress",
+    edition = crate_edition(),
+    tags = ["stress"],
+    deps = [":oxvert"],
+)

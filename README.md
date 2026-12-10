@@ -1,6 +1,6 @@
 # OxVert
 
-**Status:** Early M0 implementation. The `oxvert` facade exposes the runtime and contexts. Foundation RFCs and lifecycle corrections are accepted; stress validation and a measured performance baseline remain pending. Public APIs are experimental.
+**Status:** Early M0 implementation. The `oxvert` facade exposes the runtime and contexts. Foundation RFCs and lifecycle corrections are accepted; stress testing is available, while a measured performance baseline remains pending. Public APIs are experimental.
 
 OxVert is a Rust-native reactive application toolkit inspired by Eclipse Vert.x. It is an independent project, not an official Eclipse Vert.x port.
 
@@ -45,6 +45,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Rust and Bazel versions are pinned. Remote cache and remote execution are not configured yet.
 
+## Core stress tests
+
+```sh
+cargo test -p oxvert --test stress -- --nocapture
+bazelisk test //crates/oxvert:stress --nocache_test_results --test_output=streamed
+```
+
+The runner isolates cases in child processes with a watchdog and records seeds and accounting. See [core stress testing](docs/testing/core-stress.md) for the matrix, limits, and longer runs. CI executes the short suite; a manual workflow supports extended runs.
+
 ## Available today
 
 - Dedicated reactor threads using Tokio current-thread runtimes and `LocalSet`.
@@ -55,7 +64,7 @@ Rust and Bazel versions are pinned. Remote cache and remote execution are not co
 
 ## Next milestones and limits
 
-The next step is concurrent stress validation, followed by a reproducible baseline under [RFC-0600](docs/rfc/0600-benchmark-methodology.md). No runtime performance results or production-readiness claims are available yet.
+Continue stress validation across platforms, then establish a reproducible baseline under [RFC-0600](docs/rfc/0600-benchmark-methodology.md). No runtime performance results or production-readiness claims are available yet.
 
 ResourceScope, verticles, deployment, worker pools, timers, and the event bus are not implemented. Non-returning user callbacks, polls, or destructors can block a reactor; owner Drop joins without a deadline. Local values retaining their context handles require explicit close to break the ownership cycle. See the [current architecture](docs/architecture.md) and [roadmap](docs/roadmap.md).
 

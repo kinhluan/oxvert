@@ -25,3 +25,7 @@ A review comment, an agent note, or a commit message does not accept an RFC. Acc
 ## Implementation review
 
 [Current architecture review](reviews/2026-12-10-current-architecture-review.md) records the implementation review at `f294e6a`. Its destructor-panic finding is fixed in `12b297f`. The Disposition section of that review says so. The file is technical evidence, not an RFC acceptance record.
+
+## Testing
+
+[Core stress testing](testing/core-stress.md) documents the process watchdog, scenario matrix, reproducible seeds and CI commands. It produces correctness evidence, not performance measurements.
