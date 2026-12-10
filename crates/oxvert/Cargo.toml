@@ -8,3 +8,7 @@ publish = false
 [dependencies]
 oxvert-core = { path = "../oxvert-core" }
 oxvert-eventbus = { path = "../oxvert-eventbus" }
+
+# The RFC-0600 harness example reads process CPU time with getrusage.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
