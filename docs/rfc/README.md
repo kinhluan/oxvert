@@ -1,6 +1,6 @@
 # OxVert RFCs
 
-**Status:** RFC-0000, RFC-0001, RFC-0002, RFC-0003, RFC-0005, RFC-0100, and RFC-0101 are Accepted. RFC-0600 stays Draft.
+**Status:** RFC-0000, RFC-0001, RFC-0002, RFC-0003, RFC-0005, RFC-0100, and RFC-0101 are Accepted. RFC-0600 is Proposed.
 
 Derived from [oxvert-concept.md](../oxvert-concept.md) section 6. Ranges below are reserved planning identifiers, not accepted RFCs. Avoid writing every RFC upfront. Split or merge as evidence warrants. Keep an ID stable once it is published.
 
@@ -27,7 +27,7 @@ Candidate ADRs remain proposed until reviewed: adopt Tokio, dedicated reactor th
 | 0005 | Accepted | [0005-compile-time-efficiency.md](0005-compile-time-efficiency.md) |
 | 0100 | Accepted | [0100-multi-reactor-runtime.md](0100-multi-reactor-runtime.md) |
 | 0101 | Accepted | [0101-context-execution-semantics.md](0101-context-execution-semantics.md) |
-| 0600 | Draft | [0600-benchmark-methodology.md](0600-benchmark-methodology.md) |
+| 0600 | Proposed | [0600-benchmark-methodology.md](0600-benchmark-methodology.md) |
 
 ## Initial batch and dependencies
 

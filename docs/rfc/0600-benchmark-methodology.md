@@ -1,6 +1,6 @@
 # RFC-0600 — Benchmark Methodology
 
-- Status: Draft
+- Status: Proposed
 - Authors:
 - Created: 2026-12-10
 - Updated: 2026-12-10
@@ -10,7 +10,7 @@
 
 ## Summary
 
-This RFC proposes how an OxVert baseline is measured and recorded. The M0 set is startup-to-ready, process cold start, idle RSS, idle CPU, context-dispatch latency, and CPU time per dispatch operation. Build timings stay a separate series. No figure is a pass/fail threshold, a CI gate, or a budget. The method is a Draft. It does not accept RFC-0005, RFC-0100, or RFC-0101, and it does not open M0.
+This RFC proposes how an OxVert baseline is measured and recorded. The M0 set is startup-to-ready, process cold start, idle RSS, idle CPU, context-dispatch latency, and CPU time per dispatch operation. Build timings stay a separate series. No figure is a pass/fail threshold, a CI gate, or a budget. The method is Proposed. It does not accept RFC-0005, RFC-0100, or RFC-0101, and it does not open M0.
 
 ## Motivation
 
@@ -223,11 +223,11 @@ There is no previous OxVert baseline to migrate. Existing "not measured" cells s
 
 - The product's default reactor count and queue capacity. The M0 series does not wait for them. It records one reactor.
 - The CI machine's CPU, memory, and whether it is shared. A CI record cannot be compared with a laptop record until both records exist and match the comparison rules.
-- Whether the first harness is an example binary or a Cargo bench target. This draft adds neither.
+- Whether the first harness is an example binary or a Cargo bench target. This RFC adds neither.
 
 ## Review record
 
-None. Status stays Draft until a reviewer writes a row here with the date, login, decision, the commit that was reviewed, and a pull-request or issue id. The commit that adds the row is found from Git history and is not written into the row. An agent note is not a review record.
+None. Status is Proposed. It is not Accepted until a reviewer writes a row here with the date, login, decision, the commit that was reviewed, and a pull-request or issue id. The commit that adds the row is found from Git history and is not written into the row. An agent note is not a review record.
 
 ## References
 

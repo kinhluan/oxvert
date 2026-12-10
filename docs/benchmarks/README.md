@@ -1,6 +1,6 @@
 # Benchmarks
 
-Benchmark records store measured outcomes. Nothing in this directory has been measured. RFC-0600 Draft defines the measurement method and sets no pass/fail threshold. RFC-0601 will define enforcement. The figures below are aspirational labels from the concept, plus the M0 metric names from that method. They are not CI gates. Runtime startup-to-ready, process cold start, dispatch latency, and CPU time per dispatch each have their own row. The cold-startup row keeps the aspirational 50 ms label and does not receive those results. Idle RSS, idle CPU, and CPU time per completed operation stay separate rows. Every row below is unmeasured, and none of them is a gate.
+Benchmark records store measured outcomes. Nothing in this directory has been measured. RFC-0600 is Proposed and defines the measurement method. It sets no pass/fail threshold. RFC-0601 will define enforcement. The figures below are aspirational labels from the concept, plus the M0 metric names from that method. They are not CI gates. Runtime startup-to-ready, process cold start, dispatch latency, and CPU time per dispatch each have their own row. The cold-startup row keeps the aspirational 50 ms label and does not receive those results. Idle RSS, idle CPU, and CPU time per completed operation stay separate rows. Every row below is unmeasured, and none of them is a gate.
 
 | Metric | Result |
 |---|---|

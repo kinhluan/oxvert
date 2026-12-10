@@ -1,6 +1,6 @@
 # OxVert documentation
 
-**Status:** RFC-0000, RFC-0001, RFC-0002, RFC-0003, RFC-0005, RFC-0100, and RFC-0101 are Accepted. RFC-0600 stays Draft. Reactor and context are implemented in `oxvert-core`. Those RFC status lines stay Accepted.
+**Status:** RFC-0000, RFC-0001, RFC-0002, RFC-0003, RFC-0005, RFC-0100, and RFC-0101 are Accepted. RFC-0600 is Proposed. Reactor and context are implemented in `oxvert-core`. Those RFC status lines stay Accepted.
 
 Read in this order when the pages overlap. The rule under each row says which file wins.
 
@@ -14,7 +14,7 @@ Read in this order when the pages overlap. The rule under each row says which fi
 | [upstream/m0-contracts.md](upstream/m0-contracts.md) | Observed Vert.x behavior for M0. The OxVert column is undecided | This file wins over the concept on what the pin does. An RFC may propose a divergence. It does not rewrite the observation |
 | [rfc/README.md](rfc/README.md) | RFC index and the status rules in RFC-0000 | An Accepted RFC is the decision. A Draft RFC is a proposal. The concept, vision, architecture, and roadmap do not override either |
 | [adr/README.md](adr/README.md) | Why a choice was made, after review | An ADR does not get ahead of the RFC it records |
-| [benchmarks/README.md](benchmarks/README.md) | Metric names and results | An unmeasured row is not a threshold and not a CI gate. RFC-0600 Draft defines the method and sets no gate |
+| [benchmarks/README.md](benchmarks/README.md) | Metric names and results | An unmeasured row is not a threshold and not a CI gate. RFC-0600 is Proposed and defines the method. It sets no gate |
 
 ## What is not a source
 
