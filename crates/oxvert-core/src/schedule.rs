@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::{Context as TaskContext, Poll};
 use std::thread::ThreadId;
@@ -66,13 +66,10 @@ impl Slot {
 }
 
 struct State {
-    slots: Vec<Slot>,
     /// Admitted callbacks and tasks that have not finished, panicked, or been dropped.
     units: HashMap<u64, usize>,
     /// Contexts whose new submissions are rejected. Dropping a handle does not insert here.
     closed: HashSet<u64>,
-    stop: bool,
-    grace: bool,
     startup_reports: usize,
     startup_failed: bool,
     alive: usize,
@@ -170,14 +167,23 @@ pub(crate) struct Shared {
     next_rr: AtomicUsize,
     next_task: AtomicU64,
     next_seq: AtomicU64,
+    /// Runtime-wide state. Lock order is `mu`, then `slots[i]`.
+    /// Never acquire `mu` while holding a slot lock.
     mu: Mutex<State>,
+    /// Each reactor's admission queue and permit count. `release_permit` and `idle` lock only that reactor.
+    slots: Vec<Mutex<Slot>>,
+    /// Stored with `Release` while `mu` is held. The reactor loop loads them with `Acquire`.
+    stop: AtomicBool,
+    grace: AtomicBool,
     cv: Condvar,
     notify: Vec<Arc<Notify>>,
 }
 
 impl Shared {
     pub(crate) fn new(reactor_count: usize, capacity: usize, fail_at: Option<usize>) -> Arc<Self> {
-        let slots = (0..reactor_count).map(|_| Slot::new()).collect();
+        let slots = (0..reactor_count)
+            .map(|_| Mutex::new(Slot::new()))
+            .collect();
         let notify = (0..reactor_count)
             .map(|_| Arc::new(Notify::new()))
             .collect();
@@ -189,14 +195,14 @@ impl Shared {
             next_rr: AtomicUsize::new(0),
             next_task: AtomicU64::new(1),
             next_seq: AtomicU64::new(1),
+            slots,
+            stop: AtomicBool::new(false),
+            grace: AtomicBool::new(false),
             notify,
             cv: Condvar::new(),
             mu: Mutex::new(State {
-                slots,
                 units: HashMap::new(),
                 closed: HashSet::new(),
-                stop: false,
-                grace: false,
                 startup_reports: 0,
                 startup_failed: false,
                 alive: 0,
@@ -216,6 +222,12 @@ impl Shared {
         self.mu.lock().unwrap_or_else(|err| err.into_inner())
     }
 
+    fn slot(&self, reactor: usize) -> MutexGuard<'_, Slot> {
+        self.slots[reactor]
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+    }
+
     pub(crate) fn store_joins(&self, joins: Vec<std::thread::JoinHandle<()>>) {
         self.lock().joins = joins;
     }
@@ -226,15 +238,15 @@ impl Shared {
 
     pub(crate) fn request_immediate_stop(&self) {
         {
-            let mut state = self.lock();
-            state.stop = true;
-            state.grace = true;
+            let _state = self.lock();
+            self.stop.store(true, Ordering::Release);
+            self.grace.store(true, Ordering::Release);
         }
         self.notify_all();
     }
 
     pub(crate) fn stop_requested(&self) -> bool {
-        self.lock().stop
+        self.stop.load(Ordering::Acquire)
     }
 
     pub(crate) fn thread_entered(&self, reactor: usize, id: ThreadId) {
@@ -265,8 +277,8 @@ impl Shared {
             state = self.wait(state);
         }
         if state.startup_failed {
-            state.stop = true;
-            state.grace = true;
+            self.stop.store(true, Ordering::Release);
+            self.grace.store(true, Ordering::Release);
             drop(state);
             self.notify_all();
             self.wait_until_idle();
@@ -302,20 +314,21 @@ impl Shared {
     ) -> Result<(), RuntimeError> {
         {
             let mut state = self.lock();
-            if state.stop {
+            if self.stop.load(Ordering::Acquire) {
                 return Err(RuntimeError::Rejected);
             }
             if state.closed.contains(&context) {
                 return Err(RuntimeError::Closed);
             }
-            if state.slots[reactor].permits >= self.capacity {
+            let mut slot = self.slot(reactor);
+            if slot.permits >= self.capacity {
                 return Err(RuntimeError::AdmissionFull);
             }
-            state.slots[reactor].permits += 1;
+            slot.permits += 1;
             state.admit(context);
             let task_id = self.next_task.fetch_add(1, Ordering::Relaxed);
             let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-            state.slots[reactor].admission.push_back(SendJob {
+            slot.admission.push_back(SendJob {
                 task_id,
                 context_id: context,
                 seq,
@@ -337,16 +350,17 @@ impl Shared {
         }
         let (task_id, seq) = {
             let mut state = self.lock();
-            if state.stop {
+            if self.stop.load(Ordering::Acquire) {
                 return Err(RuntimeError::Rejected);
             }
             if state.closed.contains(&context) {
                 return Err(RuntimeError::Closed);
             }
-            if state.slots[reactor].permits >= self.capacity {
+            let mut slot = self.slot(reactor);
+            if slot.permits >= self.capacity {
                 return Err(RuntimeError::AdmissionFull);
             }
-            state.slots[reactor].permits += 1;
+            slot.permits += 1;
             state.admit(context);
             let task_id = self.next_task.fetch_add(1, Ordering::Relaxed);
             let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
@@ -364,7 +378,10 @@ impl Shared {
     }
 
     pub(crate) fn permits(&self) -> usize {
-        self.lock().slots.iter().map(|slot| slot.permits).sum()
+        self.slots
+            .iter()
+            .map(|slot| slot.lock().unwrap_or_else(|err| err.into_inner()).permits)
+            .sum()
     }
 
     pub(crate) fn reactor_thread(&self, reactor: usize) -> Option<ThreadId> {
@@ -396,19 +413,19 @@ impl Shared {
         }
         let deadline_at = Instant::now() + deadline;
         {
-            let mut state = self.lock();
+            let state = self.lock();
             if state.alive == 0 {
                 drop(state);
                 self.join_handles();
                 return Ok(ShutdownOutcome::Stopped);
             }
-            if !state.stop {
-                state.stop = true;
+            if !self.stop.load(Ordering::Acquire) {
+                self.stop.store(true, Ordering::Release);
             }
         }
         self.notify_all();
         loop {
-            let mut state = self.lock();
+            let state = self.lock();
             if state.alive == 0 {
                 drop(state);
                 self.join_handles();
@@ -416,20 +433,20 @@ impl Shared {
             }
             let now = Instant::now();
             if now >= deadline_at {
-                state.grace = true;
+                self.grace.store(true, Ordering::Release);
                 drop(state);
                 // The owner has stopped waiting. The reactor continues the stop.
                 self.notify_all();
                 return Ok(ShutdownOutcome::TimedOut);
             }
-            let (mut state, timed_out) = self.wait_timeout(state, deadline_at - now);
+            let (state, timed_out) = self.wait_timeout(state, deadline_at - now);
             if state.alive == 0 {
                 drop(state);
                 self.join_handles();
                 return Ok(ShutdownOutcome::Stopped);
             }
             if timed_out {
-                state.grace = true;
+                self.grace.store(true, Ordering::Release);
                 drop(state);
                 self.notify_all();
                 return Ok(ShutdownOutcome::TimedOut);
@@ -452,15 +469,15 @@ impl Shared {
             return;
         }
         {
-            let mut state = self.lock();
+            let state = self.lock();
             if state.alive == 0 {
                 drop(state);
                 self.join_handles();
                 return;
             }
-            if !state.stop {
-                state.stop = true;
-                state.grace = true;
+            if !self.stop.load(Ordering::Acquire) {
+                self.stop.store(true, Ordering::Release);
+                self.grace.store(true, Ordering::Release);
             }
         }
         self.notify_all();
@@ -490,13 +507,16 @@ impl Shared {
     }
 
     fn grace(&self) -> bool {
-        self.lock().grace
+        self.grace.load(Ordering::Acquire)
     }
 
+    /// Queue, permit count, and this reactor's local submissions, read together.
+    ///
+    /// The local queue lives on this reactor thread and is not mutated while the
+    /// loop is between polls. The queue and the permit count share the slot lock.
     fn idle(&self, reactor: usize) -> bool {
-        let state = self.lock();
-        let slot = &state.slots[reactor];
-        slot.admission.is_empty() && tls::local_len() == 0 && slot.permits == 0
+        let slot = self.slot(reactor);
+        slot.admission.is_empty() && slot.permits == 0 && tls::local_len() == 0
     }
 
     fn drain(self: &Arc<Self>, reactor: usize) -> usize {
@@ -510,22 +530,18 @@ impl Shared {
 
     fn take_next(self: &Arc<Self>, reactor: usize) -> Option<Install> {
         let local_seq = tls::local_front_seq();
-        let mut state = self.lock();
-        let shared_seq = state.slots[reactor].admission.front().map(|job| job.seq);
+        let mut slot = self.slot(reactor);
+        let shared_seq = slot.admission.front().map(|job| job.seq);
         match (local_seq, shared_seq) {
             (None, None) => None,
-            (Some(local), Some(shared)) if shared < local => state.slots[reactor]
-                .admission
-                .pop_front()
-                .map(Install::Send),
+            (Some(local), Some(shared)) if shared < local => {
+                slot.admission.pop_front().map(Install::Send)
+            }
             (Some(_), _) => {
-                drop(state);
+                drop(slot);
                 tls::pop_local().map(Install::Local)
             }
-            (None, Some(_)) => state.slots[reactor]
-                .admission
-                .pop_front()
-                .map(Install::Send),
+            (None, Some(_)) => slot.admission.pop_front().map(Install::Send),
         }
     }
 
@@ -548,8 +564,7 @@ impl Shared {
 
     fn release_permit(&self, reactor: usize) {
         {
-            let mut state = self.lock();
-            let slot = &mut state.slots[reactor];
+            let mut slot = self.slot(reactor);
             slot.permits = slot.permits.saturating_sub(1);
         }
         self.notify[reactor].notify_one();
@@ -558,10 +573,12 @@ impl Shared {
     fn drop_unspawned(&self, reactor: usize) {
         let local_jobs = tls::drain_local();
         let send_jobs: Vec<SendJob> = {
-            let mut state = self.lock();
-            state.slots[reactor].admission.drain(..).collect()
+            let mut slot = self.slot(reactor);
+            let jobs: Vec<SendJob> = slot.admission.drain(..).collect();
+            let dropped = local_jobs.len() + jobs.len();
+            slot.permits = slot.permits.saturating_sub(dropped);
+            jobs
         };
-        let dropped = local_jobs.len() + send_jobs.len();
         let contexts: Vec<u64> = local_jobs
             .iter()
             .map(|job| job.context_id)
@@ -573,11 +590,6 @@ impl Shared {
             self.note_unit_ended(context, reactor);
         }
         tls::clear_locals();
-        if dropped > 0 {
-            let mut state = self.lock();
-            let slot = &mut state.slots[reactor];
-            slot.permits = slot.permits.saturating_sub(dropped);
-        }
     }
 
     fn record_spawn(&self, task: u64) {
@@ -631,7 +643,7 @@ impl Shared {
             if state.closed.contains(&context) {
                 return Ok(());
             }
-            if state.stop {
+            if self.stop.load(Ordering::Acquire) {
                 return Err(RuntimeError::Rejected);
             }
             state.closed.insert(context);
@@ -671,14 +683,14 @@ impl Shared {
             drop(map);
             return;
         }
-        self.lock().slots[reactor].clears.push(context);
+        self.slot(reactor).clears.push(context);
         self.notify[reactor].notify_one();
     }
 
     fn apply_clears(&self, reactor: usize) {
         let ids = {
-            let mut state = self.lock();
-            std::mem::take(&mut state.slots[reactor].clears)
+            let mut slot = self.slot(reactor);
+            std::mem::take(&mut slot.clears)
         };
         let mut retry = Vec::new();
         for id in ids {
@@ -688,7 +700,7 @@ impl Shared {
             }
         }
         if !retry.is_empty() {
-            self.lock().slots[reactor].clears.extend(retry);
+            self.slot(reactor).clears.extend(retry);
         }
     }
 
