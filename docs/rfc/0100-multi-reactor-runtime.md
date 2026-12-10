@@ -265,11 +265,12 @@ There is no released runtime to migrate. Relation to the pin is RFC-0002.
 
 Technical follow-up: [2026-12-10 agent review](../reviews/2026-12-10-m0-proposal-review.md). This is supporting evidence, not an acceptance decision.
 
-| Date | Login | Decision | Reviewed commit | Pull request |
+| Date | Login | Decision | Reviewed commit | Pull request or issue |
 |---|---|---|---|---|
 | 2026-12-10 | kinhluan | Accepted | 1a67932ea517dc4a91a684b4e9c79217f4a5ab69 | https://github.com/kinhluan/oxvert/pull/1 |
+| 2026-12-10 | kinhluan | Accepted | 5951e4c48d8ffc759a96aa1f1b9516f412a21da8 | https://github.com/kinhluan/oxvert/issues/2 |
 
-The row above records the review of commit `1a67932ea517dc4a91a684b4e9c79217f4a5ab69`. Normative edits after that commit are not covered by that row.
+The `1a67932ea517dc4a91a684b4e9c79217f4a5ab69` row records that commit only. Normative edits after that commit are not covered by that row. The latest row records the review of commit `5951e4c48d8ffc759a96aa1f1b9516f412a21da8`. The written review is [2026-12-10 LocalSet scheduling review](../reviews/2026-12-10-localset-scheduling-review.md). That review is not the decision.
 
 ## References
 
