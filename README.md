@@ -21,4 +21,4 @@ Reactor, runtime behavior, context, verticle, deployment, and the event bus. The
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE). Copyright 2026 OxVert.
+Licensed under the [Apache License, Version 2.0](LICENSE). Copyright 2026 luan.bui.
