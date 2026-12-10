@@ -1,0 +1,47 @@
+load("@crates//:defs.bzl", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+rust_library(
+    name = "oxvert",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "oxvert",
+    edition = crate_edition(),
+    version = "0.0.0",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//crates/oxvert-core:oxvert-core",
+        "//crates/oxvert-eventbus:oxvert-eventbus",
+    ],
+)
+
+rust_test(
+    name = "oxvert-test",
+    crate = ":oxvert",
+    edition = crate_edition(),
+)
+
+rust_test(
+    name = "facade",
+    srcs = ["tests/facade.rs"],
+    crate_name = "facade",
+    edition = crate_edition(),
+    deps = [":oxvert"],
+)
+
+rust_binary(
+    name = "runtime",
+    srcs = ["examples/runtime.rs"],
+    edition = crate_edition(),
+    deps = [":oxvert"],
+)
+
+sh_test(
+    name = "runtime_example",
+    srcs = ["examples/run_runtime.sh"],
+    args = ["$(rlocationpath :runtime)"],
+    data = [
+        ":runtime",
+        "@bazel_tools//tools/bash/runfiles",
+    ],
+)

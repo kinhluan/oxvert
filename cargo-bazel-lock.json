@@ -1,0 +1,158 @@
+{
+  "checksum": "312870d9303d772883140cafefab359118bb33c936deaa196bca8325153d2b98",
+  "conditions": {
+    "aarch64-apple-darwin": [
+      "aarch64-apple-darwin"
+    ],
+    "x86_64-unknown-linux-gnu": [
+      "x86_64-unknown-linux-gnu"
+    ]
+  },
+  "crates": {
+    "oxvert 0.0.0": {
+      "common_attrs": {
+        "edition": "2024"
+      },
+      "library_target_name": "oxvert",
+      "license": "Apache-2.0",
+      "license_ids": [
+        "Apache-2.0"
+      ],
+      "name": "oxvert",
+      "repository": null,
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "oxvert",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.0.0"
+    },
+    "oxvert-core 0.0.0": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "tokio 1.54.1",
+            "target": "tokio"
+          }
+        ],
+        "edition": "2024"
+      },
+      "library_target_name": "oxvert_core",
+      "license": "Apache-2.0",
+      "license_ids": [
+        "Apache-2.0"
+      ],
+      "name": "oxvert-core",
+      "repository": null,
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "oxvert_core",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.0.0"
+    },
+    "oxvert-eventbus 0.0.0": {
+      "common_attrs": {
+        "edition": "2024"
+      },
+      "library_target_name": "oxvert_eventbus",
+      "license": "Apache-2.0",
+      "license_ids": [
+        "Apache-2.0"
+      ],
+      "name": "oxvert-eventbus",
+      "repository": null,
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "oxvert_eventbus",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.0.0"
+    },
+    "pin-project-lite 0.2.19": {
+      "common_attrs": {
+        "edition": "2018"
+      },
+      "library_target_name": "pin_project_lite",
+      "license": "Apache-2.0 OR MIT",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "pin-project-lite",
+      "package_url": "https://github.com/taiki-e/pin-project-lite",
+      "repository": {
+        "Http": {
+          "sha256": "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe",
+          "url": "https://static.crates.io/crates/pin-project-lite/0.2.19/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "pin_project_lite",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.2.19"
+    },
+    "tokio 1.54.1": {
+      "common_attrs": {
+        "crate_features": [
+          "rt",
+          "sync"
+        ],
+        "deps": [
+          {
+            "id": "pin-project-lite 0.2.19",
+            "target": "pin_project_lite"
+          }
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "tokio",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "tokio",
+      "package_url": "https://github.com/tokio-rs/tokio",
+      "repository": {
+        "Http": {
+          "sha256": "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3",
+          "url": "https://static.crates.io/crates/tokio/1.54.1/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "tokio",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.54.1"
+    }
+  },
+  "direct_deps": [
+    "tokio 1.54.1"
+  ],
+  "direct_dev_deps": [],
+  "workspace_members": {
+    "oxvert 0.0.0": "crates/oxvert",
+    "oxvert-core 0.0.0": "crates/oxvert-core",
+    "oxvert-eventbus 0.0.0": "crates/oxvert-eventbus"
+  }
+}
