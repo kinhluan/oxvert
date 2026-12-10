@@ -73,11 +73,26 @@ impl Context {
         F: FnOnce() + 'static,
     {
         if schedule::on_runtime(&self.shared) && tls::current() == Some(self.id) {
+            if self.shared.is_closed(self.id) {
+                return Err(RuntimeError::Closed);
+            }
             f();
             return Ok(());
         }
         self.shared
             .enqueue_local(self.reactor, self.id, LocalBody::Callback(Box::new(f)))
+    }
+
+    /// Closes this context on its reactor.
+    ///
+    /// Dropping a [`Context`] or [`ContextSend`] does not close it and does not
+    /// remove its locals. After `close`, a new submission for this id returns
+    /// [`RuntimeError::Closed`]. Locals stay until every admitted callback and
+    /// task of this id has finished, panicked, or been dropped. The reactor
+    /// then drops that map. An inline [`Context::execute`] is part of the
+    /// caller's unit. A second `close` returns `Ok(())`.
+    pub fn close(&self) -> Result<(), RuntimeError> {
+        self.shared.close_context(self.reactor, self.id)
     }
 
     /// Always enqueues. The callback is not part of the caller's unit.
@@ -134,11 +149,21 @@ impl ContextSend {
         F: FnOnce() + Send + 'static,
     {
         if schedule::on_runtime(&self.shared) && tls::current() == Some(self.id) {
+            if self.shared.is_closed(self.id) {
+                return Err(RuntimeError::Closed);
+            }
             f();
             return Ok(());
         }
         self.shared
             .enqueue_send(self.reactor, self.id, SendBody::Callback(Box::new(f)))
+    }
+
+    /// Closes this context. The local map is dropped on its reactor.
+    ///
+    /// See [`Context::close`]. Dropping this handle does not close the context.
+    pub fn close(&self) -> Result<(), RuntimeError> {
+        self.shared.close_context(self.reactor, self.id)
     }
 
     pub fn run_on_context<F>(&self, f: F) -> Result<(), RuntimeError>

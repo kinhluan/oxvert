@@ -766,6 +766,323 @@ fn nested_with_locals_returns_locals_busy() {
     assert!(runtime.panic_reports().is_empty());
 }
 
+struct DropFlag {
+    flag: Arc<AtomicBool>,
+    at: Arc<Mutex<Option<thread::ThreadId>>>,
+}
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        *self.at.lock().unwrap() = Some(thread::current().id());
+        self.flag.store(true, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn close_keeps_locals_until_the_running_unit_returns() {
+    let runtime = auto(1, 4);
+    let seed = runtime.create_context();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let at = Arc::new(Mutex::new(None));
+    let saw = Arc::new(AtomicBool::new(false));
+    let inline_rejected = Arc::new(AtomicBool::new(false));
+    let send = Arc::new(Mutex::new(None));
+    seed.run_on_context({
+        let dropped = Arc::clone(&dropped);
+        let at = Arc::clone(&at);
+        let saw = Arc::clone(&saw);
+        let inline_rejected = Arc::clone(&inline_rejected);
+        let send = Arc::clone(&send);
+        move || {
+            let context = Context::create_on_reactor().unwrap();
+            let body = context.clone();
+            context
+                .run_on_context(move || {
+                    *send.lock().unwrap() = Some(body.send());
+                    body.with_locals(|map| {
+                        map.insert(7u32);
+                        map.insert(DropFlag {
+                            flag: Arc::clone(&dropped),
+                            at: Arc::clone(&at),
+                        });
+                    })
+                    .unwrap();
+                    body.close().unwrap();
+                    let still = body.with_locals(|map| map.get::<u32>().copied()).unwrap();
+                    saw.store(still == Some(7), Ordering::SeqCst);
+                    let ran = Arc::new(AtomicBool::new(false));
+                    let ran_flag = Arc::clone(&ran);
+                    let rejected = body.execute(move || ran_flag.store(true, Ordering::SeqCst));
+                    inline_rejected.store(
+                        rejected == Err(RuntimeError::Closed) && !ran.load(Ordering::SeqCst),
+                        Ordering::SeqCst,
+                    );
+                    assert_eq!(body.close(), Ok(()));
+                })
+                .unwrap();
+        }
+    })
+    .unwrap();
+    drive_until(&runtime, || {
+        saw.load(Ordering::SeqCst) && dropped.load(Ordering::SeqCst)
+    });
+    assert!(inline_rejected.load(Ordering::SeqCst));
+    assert_eq!(
+        *at.lock().unwrap(),
+        Some(runtime.reactor_thread_id(0).unwrap())
+    );
+    let send = send.lock().unwrap().clone().unwrap();
+    assert_eq!(send.execute(|| {}), Err(RuntimeError::Closed));
+    assert!(runtime.panic_reports().is_empty());
+}
+
+#[test]
+fn close_from_another_thread_drops_idle_locals_on_the_reactor() {
+    let runtime = auto(1, 4);
+    let seed = runtime.create_context();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let at = Arc::new(Mutex::new(None));
+    let stored = Arc::new(AtomicBool::new(false));
+    let send = Arc::new(Mutex::new(None));
+    seed.run_on_context({
+        let dropped = Arc::clone(&dropped);
+        let at = Arc::clone(&at);
+        let stored = Arc::clone(&stored);
+        let send = Arc::clone(&send);
+        move || {
+            let context = Context::create_on_reactor().unwrap();
+            let body = context.clone();
+            context
+                .run_on_context(move || {
+                    body.with_locals(|map| {
+                        map.insert(DropFlag { flag: dropped, at });
+                    })
+                    .unwrap();
+                    *send.lock().unwrap() = Some(body.send());
+                    stored.store(true, Ordering::SeqCst);
+                })
+                .unwrap();
+        }
+    })
+    .unwrap();
+    drive_until(&runtime, || stored.load(Ordering::SeqCst));
+    assert!(!dropped.load(Ordering::SeqCst));
+    let send = send.lock().unwrap().clone().unwrap();
+    send.close().unwrap();
+    assert_eq!(send.close(), Ok(()));
+    drive_until(&runtime, || dropped.load(Ordering::SeqCst));
+    assert_eq!(
+        *at.lock().unwrap(),
+        Some(runtime.reactor_thread_id(send.reactor_id()).unwrap())
+    );
+    assert_eq!(send.spawn(async {}), Err(RuntimeError::Closed));
+}
+
+#[test]
+fn dropping_a_handle_does_not_drop_locals() {
+    let runtime = auto(1, 4);
+    let seed = runtime.create_context();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let at = Arc::new(Mutex::new(None));
+    let stored = Arc::new(AtomicBool::new(false));
+    seed.run_on_context({
+        let dropped = Arc::clone(&dropped);
+        let at = Arc::clone(&at);
+        let stored = Arc::clone(&stored);
+        move || {
+            let context = Context::create_on_reactor().unwrap();
+            let body = context.clone();
+            context
+                .run_on_context(move || {
+                    body.with_locals(|map| {
+                        map.insert(DropFlag { flag: dropped, at });
+                    })
+                    .unwrap();
+                    drop(body);
+                    stored.store(true, Ordering::SeqCst);
+                })
+                .unwrap();
+        }
+    })
+    .unwrap();
+    drive_until(&runtime, || stored.load(Ordering::SeqCst));
+    let observed = Arc::new(AtomicBool::new(false));
+    let other = runtime.create_context();
+    other
+        .execute({
+            let observed = Arc::clone(&observed);
+            move || observed.store(true, Ordering::SeqCst)
+        })
+        .unwrap();
+    drive_until(&runtime, || observed.load(Ordering::SeqCst));
+    assert!(!dropped.load(Ordering::SeqCst));
+    runtime.shutdown(Duration::from_secs(2)).unwrap();
+    assert!(dropped.load(Ordering::SeqCst));
+    assert_eq!(
+        *at.lock().unwrap(),
+        Some(runtime.reactor_thread_id(0).unwrap())
+    );
+}
+
+#[test]
+fn close_runs_a_queued_unit_then_drops_locals() {
+    let runtime = auto(1, 4);
+    let seed = runtime.create_context();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let saw = Arc::new(AtomicBool::new(false));
+    seed.run_on_context({
+        let dropped = Arc::clone(&dropped);
+        let saw = Arc::clone(&saw);
+        move || {
+            let context = Context::create_on_reactor().unwrap();
+            let body = context.clone();
+            context
+                .run_on_context(move || {
+                    body.with_locals(|map| {
+                        map.insert(7u32);
+                        map.insert(DropFlag {
+                            flag: dropped,
+                            at: Arc::new(Mutex::new(None)),
+                        });
+                    })
+                    .unwrap();
+                    let later = body.clone();
+                    body.run_on_context({
+                        let saw = Arc::clone(&saw);
+                        move || {
+                            let value = later.with_locals(|map| map.get::<u32>().copied()).unwrap();
+                            saw.store(value == Some(7), Ordering::SeqCst);
+                        }
+                    })
+                    .unwrap();
+                    body.close().unwrap();
+                    let ran = Arc::new(AtomicBool::new(false));
+                    let ran_flag = Arc::clone(&ran);
+                    assert_eq!(
+                        body.execute(move || ran_flag.store(true, Ordering::SeqCst)),
+                        Err(RuntimeError::Closed)
+                    );
+                    assert!(!ran.load(Ordering::SeqCst));
+                })
+                .unwrap();
+        }
+    })
+    .unwrap();
+    drive_until(&runtime, || {
+        saw.load(Ordering::SeqCst) && dropped.load(Ordering::SeqCst)
+    });
+    assert!(runtime.panic_reports().is_empty());
+}
+
+#[test]
+fn close_waits_for_a_pending_task() {
+    let runtime = auto(1, 4);
+    let seed = runtime.create_context();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let waker = Arc::new(Mutex::new(None));
+    let send = Arc::new(Mutex::new(None));
+    seed.run_on_context({
+        let dropped = Arc::clone(&dropped);
+        let started = Arc::clone(&started);
+        let release = Arc::clone(&release);
+        let waker = Arc::clone(&waker);
+        let send = Arc::clone(&send);
+        move || {
+            let context = Context::create_on_reactor().unwrap();
+            *send.lock().unwrap() = Some(context.send());
+            let task_context = context.clone();
+            context
+                .spawn_local(async move {
+                    task_context
+                        .with_locals(|map| {
+                            map.insert(DropFlag {
+                                flag: dropped,
+                                at: Arc::new(Mutex::new(None)),
+                            });
+                        })
+                        .unwrap();
+                    started.store(true, Ordering::SeqCst);
+                    poll_fn(|context| {
+                        if release.load(Ordering::SeqCst) {
+                            Poll::Ready(())
+                        } else {
+                            *waker.lock().unwrap() = Some(context.waker().clone());
+                            Poll::Pending
+                        }
+                    })
+                    .await;
+                })
+                .unwrap();
+        }
+    })
+    .unwrap();
+    drive_until(&runtime, || started.load(Ordering::SeqCst));
+    let send = send.lock().unwrap().clone().unwrap();
+    send.close().unwrap();
+    assert!(!dropped.load(Ordering::SeqCst));
+    assert_eq!(send.spawn(async {}), Err(RuntimeError::Closed));
+    release.store(true, Ordering::SeqCst);
+    waker.lock().unwrap().take().unwrap().wake();
+    drive_until(&runtime, || dropped.load(Ordering::SeqCst));
+    assert!(runtime.panic_reports().is_empty());
+}
+
+#[test]
+fn close_leaves_another_contexts_locals() {
+    let runtime = auto(1, 4);
+    let seed = runtime.create_context();
+    let first_dropped = Arc::new(AtomicBool::new(false));
+    let second_dropped = Arc::new(AtomicBool::new(false));
+    let second_stored = Arc::new(AtomicBool::new(false));
+    seed.run_on_context({
+        let first_dropped = Arc::clone(&first_dropped);
+        let second_dropped = Arc::clone(&second_dropped);
+        let second_stored = Arc::clone(&second_stored);
+        move || {
+            let first = Context::create_on_reactor().unwrap();
+            let second = Context::create_on_reactor().unwrap();
+            let first_body = first.clone();
+            let second_body = second.clone();
+            first
+                .run_on_context(move || {
+                    first_body
+                        .with_locals(|map| {
+                            map.insert(DropFlag {
+                                flag: first_dropped,
+                                at: Arc::new(Mutex::new(None)),
+                            });
+                        })
+                        .unwrap();
+                    let second_in_task = second_body.clone();
+                    second_body
+                        .run_on_context(move || {
+                            second_in_task
+                                .with_locals(|map| {
+                                    map.insert(DropFlag {
+                                        flag: second_dropped,
+                                        at: Arc::new(Mutex::new(None)),
+                                    });
+                                })
+                                .unwrap();
+                            second_stored.store(true, Ordering::SeqCst);
+                        })
+                        .unwrap();
+                    first_body.close().unwrap();
+                })
+                .unwrap();
+        }
+    })
+    .unwrap();
+    drive_until(&runtime, || {
+        second_stored.load(Ordering::SeqCst) && first_dropped.load(Ordering::SeqCst)
+    });
+    assert!(!second_dropped.load(Ordering::SeqCst));
+    drop(runtime);
+    assert!(second_dropped.load(Ordering::SeqCst));
+}
+
 #[test]
 fn send_handle_enqueues_to_its_context_id() {
     let runtime = auto(1, 8);

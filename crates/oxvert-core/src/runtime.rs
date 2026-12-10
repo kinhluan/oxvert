@@ -48,6 +48,8 @@ pub enum RuntimeError {
     NotOnReactor,
     /// `with_locals` was called while this reactor already lent a local map.
     LocalsBusy,
+    /// The context was closed. Dropping a handle does not close it.
+    Closed,
 }
 
 impl fmt::Display for RuntimeError {
@@ -59,6 +61,7 @@ impl fmt::Display for RuntimeError {
             Self::WrongContext => "context locals are not current",
             Self::NotOnReactor => "the call is not on this context's reactor thread",
             Self::LocalsBusy => "context locals are already borrowed",
+            Self::Closed => "the context is closed",
         };
         formatter.write_str(text)
     }

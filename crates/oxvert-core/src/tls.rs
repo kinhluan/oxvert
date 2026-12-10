@@ -50,6 +50,15 @@ pub(crate) fn clear_locals() {
     LOCALS.with(|locals| locals.borrow_mut().clear());
 }
 
+/// Removes one context map. `Err` means the reactor is already lending some map.
+/// The returned map is dropped by the caller, outside this borrow.
+pub(crate) fn try_remove_locals(id: u64) -> Result<Option<LocalMap>, ()> {
+    LOCALS.with(|locals| {
+        let mut locals = locals.try_borrow_mut().map_err(|_| ())?;
+        Ok(locals.remove(&id))
+    })
+}
+
 pub(crate) fn push_local(job: LocalJob) {
     LOCAL_ADMISSION.with(|queue| queue.borrow_mut().push_back(job));
 }

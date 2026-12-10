@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
@@ -51,6 +51,8 @@ pub(crate) enum SchedKind {
 struct Slot {
     admission: VecDeque<SendJob>,
     permits: usize,
+    /// Context ids whose local maps this reactor should drop. A clear does not take a permit.
+    clears: Vec<u64>,
 }
 
 impl Slot {
@@ -58,12 +60,17 @@ impl Slot {
         Self {
             admission: VecDeque::new(),
             permits: 0,
+            clears: Vec::new(),
         }
     }
 }
 
 struct State {
     slots: Vec<Slot>,
+    /// Admitted callbacks and tasks that have not finished, panicked, or been dropped.
+    units: HashMap<u64, usize>,
+    /// Contexts whose new submissions are rejected. Dropping a handle does not insert here.
+    closed: HashSet<u64>,
     stop: bool,
     grace: bool,
     startup_reports: usize,
@@ -79,6 +86,12 @@ struct State {
     events: Vec<SchedEvent>,
 }
 
+impl State {
+    fn admit(&mut self, context: u64) {
+        *self.units.entry(context).or_default() += 1;
+    }
+}
+
 enum Install {
     Send(SendJob),
     Local(crate::job::LocalJob),
@@ -89,6 +102,7 @@ struct Unit {
     context_id: u64,
     body: TaskBody,
     permit: bool,
+    tracked: bool,
     shared: Arc<Shared>,
     reactor: usize,
 }
@@ -105,6 +119,10 @@ impl Unit {
 impl Drop for Unit {
     fn drop(&mut self) {
         self.release();
+        if self.tracked {
+            self.tracked = false;
+            self.shared.note_unit_ended(self.context_id, self.reactor);
+        }
     }
 }
 
@@ -175,6 +193,8 @@ impl Shared {
             cv: Condvar::new(),
             mu: Mutex::new(State {
                 slots,
+                units: HashMap::new(),
+                closed: HashSet::new(),
                 stop: false,
                 grace: false,
                 startup_reports: 0,
@@ -285,14 +305,17 @@ impl Shared {
             if state.stop {
                 return Err(RuntimeError::Rejected);
             }
-            let slot = &mut state.slots[reactor];
-            if slot.permits >= self.capacity {
+            if state.closed.contains(&context) {
+                return Err(RuntimeError::Closed);
+            }
+            if state.slots[reactor].permits >= self.capacity {
                 return Err(RuntimeError::AdmissionFull);
             }
-            slot.permits += 1;
+            state.slots[reactor].permits += 1;
+            state.admit(context);
             let task_id = self.next_task.fetch_add(1, Ordering::Relaxed);
             let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-            slot.admission.push_back(SendJob {
+            state.slots[reactor].admission.push_back(SendJob {
                 task_id,
                 context_id: context,
                 seq,
@@ -317,11 +340,14 @@ impl Shared {
             if state.stop {
                 return Err(RuntimeError::Rejected);
             }
-            let slot = &mut state.slots[reactor];
-            if slot.permits >= self.capacity {
+            if state.closed.contains(&context) {
+                return Err(RuntimeError::Closed);
+            }
+            if state.slots[reactor].permits >= self.capacity {
                 return Err(RuntimeError::AdmissionFull);
             }
-            slot.permits += 1;
+            state.slots[reactor].permits += 1;
+            state.admit(context);
             let task_id = self.next_task.fetch_add(1, Ordering::Relaxed);
             let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
             (task_id, seq)
@@ -449,6 +475,7 @@ impl Shared {
                 self.drop_unspawned(reactor);
                 break;
             }
+            self.apply_clears(reactor);
             let spawned = self.drain(reactor);
             if self.stop_requested() && self.idle(reactor) {
                 break;
@@ -513,6 +540,7 @@ impl Shared {
             context_id,
             body,
             permit: true,
+            tracked: true,
             shared: Arc::clone(self),
             reactor,
         });
@@ -534,8 +562,16 @@ impl Shared {
             state.slots[reactor].admission.drain(..).collect()
         };
         let dropped = local_jobs.len() + send_jobs.len();
+        let contexts: Vec<u64> = local_jobs
+            .iter()
+            .map(|job| job.context_id)
+            .chain(send_jobs.iter().map(|job| job.context_id))
+            .collect();
         drop(local_jobs);
         drop(send_jobs);
+        for context in contexts {
+            self.note_unit_ended(context, reactor);
+        }
         tls::clear_locals();
         if dropped > 0 {
             let mut state = self.lock();
@@ -582,6 +618,78 @@ impl Shared {
             context_id,
             message,
         });
+    }
+
+    pub(crate) fn is_closed(&self, context: u64) -> bool {
+        self.lock().closed.contains(&context)
+    }
+
+    /// Marks `context` closed. Locals are dropped on its reactor once no unit of that id remains.
+    pub(crate) fn close_context(&self, reactor: usize, context: u64) -> Result<(), RuntimeError> {
+        let clear = {
+            let mut state = self.lock();
+            if state.closed.contains(&context) {
+                return Ok(());
+            }
+            if state.stop {
+                return Err(RuntimeError::Rejected);
+            }
+            state.closed.insert(context);
+            state.units.get(&context).copied().unwrap_or(0) == 0
+        };
+        if clear {
+            self.clear_or_queue(reactor, context);
+        }
+        Ok(())
+    }
+
+    fn note_unit_ended(&self, context: u64, reactor: usize) {
+        let clear = {
+            let mut state = self.lock();
+            let left = state
+                .units
+                .get_mut(&context)
+                .map(|count| {
+                    *count = count.saturating_sub(1);
+                    *count
+                })
+                .unwrap_or(0);
+            if left == 0 {
+                state.units.remove(&context);
+            }
+            left == 0 && state.closed.contains(&context)
+        };
+        if clear {
+            self.clear_or_queue(reactor, context);
+        }
+    }
+
+    fn clear_or_queue(&self, reactor: usize, context: u64) {
+        if tls::reactor() == Some(reactor)
+            && let Ok(map) = tls::try_remove_locals(context)
+        {
+            drop(map);
+            return;
+        }
+        self.lock().slots[reactor].clears.push(context);
+        self.notify[reactor].notify_one();
+    }
+
+    fn apply_clears(&self, reactor: usize) {
+        let ids = {
+            let mut state = self.lock();
+            std::mem::take(&mut state.slots[reactor].clears)
+        };
+        let mut retry = Vec::new();
+        for id in ids {
+            match tls::try_remove_locals(id) {
+                Ok(map) => drop(map),
+                Err(()) => retry.push(id),
+            }
+        }
+        if !retry.is_empty() {
+            self.lock().slots[reactor].clears.extend(retry);
+        }
     }
 
     fn notify_all(&self) {
