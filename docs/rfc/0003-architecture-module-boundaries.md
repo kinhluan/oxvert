@@ -52,7 +52,7 @@ The core's eventual runtime dependency is Tokio, added when RFC-0100 names the f
 
 These crates are not created by this RFC: `oxvert-net`, `oxvert-http`, `oxvert-web`, `oxvert-cluster`, `oxvert-bridge`, `oxvert-metrics`, `oxvert-macros`. Each waits until a later RFC justifies it.
 
-Cargo is the first build system. Bazel waits until a compilation baseline exists.
+Cargo owns the lockfile and stays the compatibility build. Bazel builds and tests the three crates beside Cargo. Remote cache, remote execution, and a measured compilation baseline are later work.
 
 ## Public API and examples
 

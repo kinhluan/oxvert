@@ -163,7 +163,7 @@ oxvert/
 └── .github/workflows/
 ```
 
-Dependency direction: oxvert → oxvert-core and oxvert-eventbus → oxvert-core → Tokio. Add optional oxvert-net, oxvert-http, oxvert-web, oxvert-cluster, oxvert-bridge, oxvert-metrics and oxvert-macros only when justified. Cargo first; establish compilation baseline before adding Bazel/rules_rust, remote cache and optional remote execution. Project license: [Apache-2.0](../LICENSE), approved by the project owner. Third-party code retains its own license obligations; review those before incorporating upstream code.
+Dependency direction: oxvert → oxvert-core and oxvert-eventbus → oxvert-core → Tokio. Add optional oxvert-net, oxvert-http, oxvert-web, oxvert-cluster, oxvert-bridge, oxvert-metrics and oxvert-macros only when justified. Cargo owns the lockfile and stays the compatibility build. Bazel builds and tests the workspace beside Cargo. Remote cache, remote execution, and a measured compilation baseline come later. Project license: [Apache-2.0](../LICENSE), approved by the project owner. Third-party code retains its own license obligations; review those before incorporating upstream code.
 
 ## 5. Build & Runtime Efficiency
 
@@ -426,7 +426,7 @@ Use unit tests, integration/conformance tests, stress tests and reproducible ben
 | MSRV/platforms | Rust 2024 proposed; exact MSRV and support matrix TBD |
 | Name availability | OxVert chosen; crates.io/trademark availability not verified |
 | Performance | No benchmark or implementation results yet |
-| Build system | Cargo baseline first; Bazel later |
+| Build system | Cargo owns the lockfile and stays the compatibility build. Bazel tests the workspace beside Cargo. Remote cache, remote execution, and a measured compilation baseline are later |
 
 ## 9. Reference reading
 

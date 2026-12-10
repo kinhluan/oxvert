@@ -46,7 +46,7 @@ No OxVert feature requires a procedural macro. OxVert-owned core does not requir
 
 Measure crate boundaries instead of assuming that more crates always compile faster. Use `cargo check` for fast feedback. Compare clean and incremental `cargo build --timings` when a baseline is taken.
 
-`sccache`, the Cranelift backend, and alternative linkers are candidates to evaluate independently. They are not adopted here. Bazel is out of scope until a Cargo baseline exists.
+`sccache`, the Cranelift backend, and alternative linkers are candidates to evaluate independently. They are not adopted here. Bazel may build and test the workspace beside Cargo. That path is not a measured baseline and does not make these aspirational timings a CI gate. Remote cache and remote execution stay unevaluated.
 
 Aspirational figures from the concept, not CI gates and not measurements:
 

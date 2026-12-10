@@ -77,6 +77,6 @@ oxvert-core/     reactor, runtime, context, scheduler, worker, timer, resource, 
 oxvert-eventbus/ registry, dispatcher, envelope, codec
 ```
 
-Dependency direction: `oxvert` → `oxvert-core` and `oxvert-eventbus` → `oxvert-core` → Tokio. Optional crates (`oxvert-net`, `oxvert-http`, `oxvert-web`, `oxvert-cluster`, `oxvert-bridge`, `oxvert-metrics`, `oxvert-macros`) are added only when justified. Cargo comes first. Bazel, remote cache, and remote execution wait until a compilation baseline exists.
+Dependency direction: `oxvert` → `oxvert-core` and `oxvert-eventbus` → `oxvert-core` → Tokio. Optional crates (`oxvert-net`, `oxvert-http`, `oxvert-web`, `oxvert-cluster`, `oxvert-bridge`, `oxvert-metrics`, `oxvert-macros`) are added only when justified. Cargo owns the lockfile and stays the compatibility build. Bazel builds and tests the three crates beside Cargo. Remote cache, remote execution, and a measured compilation baseline are later.
 
 Project license: [Apache-2.0](../LICENSE), approved by the project owner. Third-party code retains its own license obligations; review those before incorporating upstream code.

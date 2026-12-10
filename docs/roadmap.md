@@ -46,11 +46,11 @@ Before M0 acceptance, also resolve the minimum error, safety, scheduling, and sh
 5. Review runtime and context contracts, then implement the M0 proof and conformance tests.
 6. Record measurements and revise the architecture before expanding scope.
 
-Steps 5 and 6 wait for the M0 gate below. HTTP, cluster, Bazel, and the compile-time thresholds in the concept are not in the startup plan.
+Steps 5 and 6 wait for the M0 gate below. HTTP, cluster, and the compile-time thresholds in the concept are not in the startup plan.
 
 ## Later
 
-TCP, HTTP, a Vert.x bridge, a distributed bus, production hardening, and Bazel are later work. The aspirational build and startup thresholds in the concept are not measured and are not CI gates. They are not in the startup plan.
+TCP, HTTP, a Vert.x bridge, a distributed bus, and production hardening are later work. The aspirational build and startup thresholds in the concept are not measured and are not CI gates. They are not in the startup plan.
 
 ## Open decisions
 
@@ -68,7 +68,7 @@ TCP, HTTP, a Vert.x bridge, a distributed bus, production hardening, and Bazel a
 | MSRV and platforms | Rust 2024 proposed; exact MSRV and support matrix open |
 | Name availability | OxVert chosen; crates.io and trademark availability not verified |
 | Performance | RFC-0600 Draft proposes the measurement method. No result has been recorded. Not accepted |
-| Build system | Cargo baseline first; Bazel later |
+| Build system | Cargo owns the lockfile and stays the compatibility build. Bazel tests the workspace beside Cargo. Remote cache, remote execution, and a measured compilation baseline are later |
 
 ## M0 gate
 
