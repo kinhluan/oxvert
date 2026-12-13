@@ -37,6 +37,7 @@ case "$(uname -s)" in
     ram_bytes=$(sysctl -n hw.memsize)
     os="macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
     linker="cc: $(cc --version 2>&1 | sed -n 1p); ld: $(ld -v 2>&1 | sed -n 1p)"
+    power=$(pmset -g batt | sed -n "1s/.*from '\(.*\)'.*/\1/p")
     ;;
   Linux)
     cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')
@@ -44,6 +45,7 @@ case "$(uname -s)" in
     ram_bytes=$(($(grep MemTotal /proc/meminfo | awk '{print $2}') * 1024))
     os="$(. /etc/os-release && echo "$PRETTY_NAME") kernel $(uname -r)"
     linker="cc: $(cc --version 2>&1 | sed -n 1p)"
+    power="not recorded on Linux"
     ;;
   *)
     echo "unsupported OS: $(uname -s)" >&2
@@ -75,6 +77,7 @@ or a CI gate.
 | Workload | m0_baseline all |
 | Reactors / features | 1 / default |
 | Container limits | none |
+| Power source | $power |
 | Error count | 0 (the harness exits non-zero on any invalid sample) |
 | Machine idle | operator statement: no other benchmark was running |
 | Load average before run (1 / 5 / 15 min) | $load_before |
