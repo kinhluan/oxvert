@@ -1,72 +1,119 @@
-# OxVert
+# OxVert — a Vert.x-inspired reactive toolkit for Rust
 
-**Status:** Early M0 implementation. The `oxvert` facade exposes the runtime and contexts. Foundation RFCs and lifecycle corrections are accepted; stress testing is available, while a measured performance baseline remains pending. Public APIs are experimental.
+[![CI](https://github.com/kinhluan/oxvert/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kinhluan/oxvert/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Rust 1.99.1](https://img.shields.io/badge/rust-1.99.1-orange.svg)](rust-toolchain.toml)
 
-OxVert is a Rust-native reactive application toolkit inspired by Eclipse Vert.x. It is an independent project, not an official Eclipse Vert.x port.
+OxVert is a Rust-native **reactive application toolkit** inspired by [Eclipse Vert.x](https://vertx.io/). It runs your code on **multiple event-loop reactors**, binds each piece of work to a **context** that always runs on the same thread, and limits how much work can be queued. It is built on [Tokio](https://tokio.rs/), and every design decision goes through a written [RFC](docs/rfc/README.md) before it is coded.
 
-OxVert also takes inspiration from Quarkus: fast startup, a small runtime footprint, and measured CPU and memory efficiency are design goals, not measured results.
+OxVert is an independent project. It is not an official Eclipse Vert.x port and does not aim to be API-compatible with Vert.x.
 
-## Documentation
+> **Status: early M0.** The runtime and context layer works and is tested. Public APIs are experimental. Verticles, the event bus, networking and timers are not implemented yet. Do not use it in production.
 
-- [Documentation map](docs/README.md)
-- [Vision](docs/vision.md)
-- [Architecture](docs/architecture.md)
-- [Roadmap](docs/roadmap.md)
-- [RFC index](docs/rfc/README.md)
-- [Upstream pin](docs/upstream/vertx-pin.md)
+## Why OxVert
 
-## Run the example
+- **Vert.x execution model, native Rust.** Event-loop reactors, context affinity and "never block the event loop", without a JVM.
+- **Lightweight by design.** Fast startup, small idle memory and low idle CPU are goals, inspired by Quarkus. They are measured with a published method ([RFC-0600](docs/rfc/0600-benchmark-methodology.md)), not just claimed.
+- **Failure-aware.** A panic in user code is caught and reported. It does not take down the reactor thread.
+- **Spec-first.** Behavior is defined in accepted RFCs and checked by unit tests, stress tests and [Loom](https://github.com/tokio-rs/loom) model checking.
 
-The example creates a runtime and context, runs a callback and an async task, collects their results, and shuts down the reactors.
+## Quick example
 
-With Rust installed through rustup, Cargo uses the version pinned in `rust-toolchain.toml`:
+```rust
+use std::time::Duration;
+use oxvert::{Builder, current_context_id};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // One reactor thread by default; `.reactors(n)` adds more. Each runs a Tokio LocalSet.
+    let runtime = Builder::new().build()?;
+    let context = runtime.create_context();
+
+    // A callback queued from outside runs on the context's reactor.
+    context.execute(|| println!("callback on context {:?}", current_context_id()))?;
+
+    // Async tasks stay on the same reactor thread, so they may be !Send.
+    context.spawn(async { println!("task on context {:?}", current_context_id()) })?;
+
+    // Stop the reactors and wait for them, with a deadline.
+    println!("{:?}", runtime.shutdown(Duration::from_secs(2))?);
+    Ok(())
+}
+```
+
+Run the full example:
 
 ```sh
 cargo run -p oxvert --example runtime
-```
-
-Or use Bazelisk, which selects the Bazel version pinned in `.bazelversion`:
-
-```sh
+# or, with Bazelisk
 bazelisk run //crates/oxvert:runtime
 ```
 
+## Features available today
+
+- **Multi-reactor runtime:** dedicated reactor threads, each a Tokio current-thread runtime with a `LocalSet`.
+- **Context affinity:** stable context identity, context-local state, inline and queued dispatch, and `!Send` async tasks.
+- **Bounded admission:** a per-reactor capacity limit; a full queue returns an error and nothing is dropped silently.
+- **Context lifecycle:** close, and cleanup on the owning reactor. A single atomic word coordinates close and admission, and Loom model-checks it.
+- **Panic isolation:** panics in callbacks, task polls, task destructors and local cleanup are caught. Panic reports go into a bounded queue that counts overflow.
+- **Graceful shutdown:** deadlines and thread joins, with distinct `Stopped`, `StoppedWithFailures` and `TimedOut` outcomes.
+
+## Not yet implemented
+
+Resource scopes, verticles and deployment, worker pools, timers, the event bus, and networking. See the [roadmap](docs/roadmap.md).
+
+Known limits:
+- A user callback, poll or destructor that never returns blocks its reactor.
+- Dropping the owner joins the reactors without a deadline.
+- A local value that holds its own context handle needs an explicit close to break the ownership cycle.
+
 ## Build and test
 
-Bazel builds and tests the workspace alongside Cargo. Cargo owns `Cargo.lock`; Bazel integrates dependencies through `rules_rust` and `crate_universe`.
+Cargo and Bazel both build the workspace. Rust 1.99.1 is pinned in `rust-toolchain.toml`, and Bazel is pinned in `.bazelversion`. Cargo owns `Cargo.lock`; Bazel resolves dependencies through `rules_rust` and `crate_universe`.
 
 ```sh
-bazelisk test //...
 cargo test --workspace
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-./scripts/check-crate-boundaries.sh
+./scripts/check-crate-boundaries.sh     # dependency rules from RFC-0003
+./scripts/test-lifecycle-loom.sh        # Loom model check of the lifecycle word
+bazelisk test //...
 ```
 
-Rust and Bazel versions are pinned. Remote cache and remote execution are not configured yet.
-
-## Core stress tests
+Stress suite (each case runs in its own child process with a watchdog; seeds are recorded):
 
 ```sh
 cargo test -p oxvert --test stress -- --nocapture
 bazelisk test //crates/oxvert:stress --nocache_test_results --test_output=streamed
 ```
 
-The runner isolates cases in child processes with a watchdog and records seeds and accounting. See [core stress testing](docs/testing/core-stress.md) for the matrix, limits, and longer runs. CI executes the short suite; a manual workflow supports extended runs.
+See [core stress testing](docs/testing/core-stress.md) and [lifecycle Loom checks](docs/testing/lifecycle-loom.md).
 
-## Available today
+## Benchmarks
 
-- Dedicated reactor threads using Tokio current-thread runtimes and `LocalSet`.
-- Context affinity and identity, local state, local and cross-thread task dispatch.
-- Bounded task admission, context close, and cleanup on the owning reactor.
-- Panic isolation for callbacks, task polls/destructors, and local cleanup; bounded panic reports with observable overflow.
-- Shutdown deadlines and thread joining, including a distinct outcome for stopped reactors with failures.
+The M0 benchmark harness measures runtime startup, process cold start, dispatch latency, CPU time per dispatch, and idle RSS and CPU. It follows the accepted [RFC-0600](docs/rfc/0600-benchmark-methodology.md) method:
 
-## Next milestones and limits
+```sh
+./scripts/m0-baseline.sh --machine-idle
+```
 
-Continue stress validation across platforms, then establish a reproducible baseline under [RFC-0600](docs/rfc/0600-benchmark-methodology.md). No runtime performance results or production-readiness claims are available yet.
+No baseline record has been committed yet, and no figure is a performance target or a CI gate. See [benchmarks](docs/benchmarks/README.md).
 
-ResourceScope, verticles, deployment, worker pools, timers, and the event bus are not implemented. Non-returning user callbacks, polls, or destructors can block a reactor; owner Drop joins without a deadline. Local values retaining their context handles require explicit close to break the ownership cycle. See the [current architecture](docs/architecture.md) and [roadmap](docs/roadmap.md).
+## FAQ
+
+**Is OxVert a port of Vert.x to Rust?**
+No. It borrows the Vert.x execution model (event loops, contexts, and later verticles and an event bus) and builds it natively in Rust. Code written for Vert.x does not run on it. See [RFC-0002](docs/rfc/0002-vertx-compatibility-model.md).
+
+**How is it different from using Tokio directly?**
+Tokio is the engine underneath. OxVert adds the application layer: contexts that stay on one thread, bounded admission, isolated panics, and an owned lifecycle with shutdown deadlines.
+
+**Is it production-ready?**
+No. It is at milestone M0. APIs will change.
+
+## Documentation
+
+- [Documentation map](docs/README.md)
+- [Vision](docs/vision.md) · [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md)
+- [RFC index](docs/rfc/README.md) · [Upstream Vert.x pin](docs/upstream/vertx-pin.md)
 
 ## License
 
