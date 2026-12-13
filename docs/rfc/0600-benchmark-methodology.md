@@ -3,7 +3,7 @@
 - Status: Accepted
 - Authors:
 - Created: 2026-12-10
-- Updated: 2026-12-10 (harness)
+- Updated: 2026-12-13 (multi-run and timing stability)
 - Depends on: 0005, 0100, 0101
 - Tracking issue:
 - Upstream reference (tag/commit/path): the pin in [vertx-pin.md](../upstream/vertx-pin.md). This RFC does not treat a Vert.x timing as an OxVert result.
@@ -69,6 +69,9 @@ Every record includes all of the following. A record that omits one is not a bas
 - Container CPU and memory limits, or `none`.
 - Warmup count, recorded-sample count, and the summary values this protocol asks for.
 - Error count. A record with a non-zero error count is not a successful baseline.
+- The run count, and for each run the load average (1, 5 and 15 minutes) before and after it.
+- For a battery-powered machine, the power source and charging state at each run.
+- CPU pinning and the CPU frequency governor, or `none`.
 - A statement that no other benchmark was running on the machine. The statement is the operator's report. The method cannot prove the machine was idle.
 
 A record does not contain secrets, tokens, hostnames used as credentials, or production data.
@@ -100,8 +103,22 @@ These counts make two records of the same workload comparable. They are not perf
 | Idle RSS and idle CPU | none | 5 processes | median of the 5; each process observes one 10 s interval |
 | CPU time per dispatch | the 10 warmup submits | the same 50 submits | process CPU time across those 50, divided by 50 |
 | Build wall time | none | 3 commands | median of the 3; each command is timed after its own untimed reset |
+| Runtime series runs | none | 3 complete runs of the five runtime procedures above, back to back in one session | each run's values, the median across the 3 runs, and for a timing metric the largest run median divided by the smallest |
 
 The idle interval is 10 seconds of wall time. A different interval is a different series. The 10 seconds are the stated observation window, not a limit the runtime must meet.
+
+### Timing stability and platform
+
+The median of 50 samples removes noise within one run. It does not remove noise between runs, such as core placement, frequency changes, or the power state of a laptop. The first record showed this: on an Apple M1, startup and dispatch medians split into two levels between back-to-back runs, and forcing the harness onto efficiency cores with `taskpolicy -c background` reproduced the slower level. See [the first record](../benchmarks/results/2026-12-13-m0-runtime-macos-m1.md).
+
+The timing metrics are runtime startup-to-ready, process cold start, dispatch latency, and CPU time per dispatch. A timing metric is a baseline only when both of these hold:
+
+- The record's largest run median divided by its smallest run median is at most 1.20. The ratio is a stability limit for the measurement, not a performance target. A metric above it is recorded and marked unstable.
+- The machine pins the harness to fixed CPUs and does not change CPU frequency during the run. On Linux this means `taskset` (or an equivalent cpuset) and the `performance` governor, both written in the record. An operating system that cannot pin a process to one core type, such as macOS on Apple Silicon, gives informative timing figures only.
+
+Idle RSS and idle CPU are not timing metrics. They may be a baseline on any operating system. Each operating-system family is still its own series.
+
+The run count and the 1.20 limit are protocol constants. A different value starts a new series.
 
 ### M0 runtime procedures
 
@@ -184,6 +201,8 @@ These apply once the proposal is accepted.
 - Protocol constants are part of the series identity. They are not budgets.
 - A build cache state is not averaged with another cache state. Each of the three build samples starts from an untimed reset to that sample's cache state. The reset is outside the measured time.
 - An invalid sample is not a result.
+- A runtime record has 3 runs. A timing metric is a baseline only if its largest run median is at most 1.20 times its smallest, and only on a machine with CPU pinning and a fixed frequency governor. Otherwise it is recorded as unstable or informative.
+- Idle RSS and idle CPU may be a baseline on any operating system. Each operating-system family is a separate series.
 - This RFC adds no CI gate and no numerical budget.
 
 ## Concurrency, ownership and failure modes
@@ -236,8 +255,11 @@ There is no previous OxVert baseline to migrate. Existing "not measured" cells s
 | Date | Reviewer | Decision | Reviewed commit | PR / issue |
 |---|---|---|---|---|
 | 2026-12-13 | kinhluan | Accepted | a1680b450f6f5f60dfac2c4779b1230620bff665 | https://github.com/kinhluan/oxvert/pull/6 |
+| 2026-12-13 | kinhluan | Accepted | f402b7962e31a92e9af0e4c3da6fa962afb4fbb9 | https://github.com/kinhluan/oxvert/pull/10 |
 
 Decision: the maintainer explicitly instructed Claude to record acceptance under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the agent's technical review is not the decision. The written review is [2026-12-13 benchmark methodology review](../reviews/2026-12-13-benchmark-methodology-review.md). Acceptance covers the method and the harness at the reviewed commit. It accepts no result, no budget, and no CI gate. This recording change does not alter normative text.
+
+Latest decision: the maintainer explicitly instructed Claude to record acceptance of the timing-stability amendment under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`. The written review is [2026-12-13 timing-stability review](../reviews/2026-12-13-benchmark-timing-stability-review.md). The amendment adds the three-run protocol, the 1.20 run-median ratio for timing metrics, the pinned-machine requirement for a timing baseline, and the per-run load, power and pinning fields. The earlier row covers only its own revision. This recording change does not alter normative text.
 
 ## References
 
