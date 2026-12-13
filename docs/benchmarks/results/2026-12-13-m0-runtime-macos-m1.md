@@ -39,7 +39,7 @@ LLVM version: 23.1.1
 
 ## Runs
 
-The script ran three times in a row on the same commit and machine, on AC power. Each run is a complete RFC-0600 record. The table gives each run's medians; the raw output of every run follows.
+The script ran three times in a row on the same commit and machine, on AC power. The battery was at 16% and macOS reported "AC attached; not charging". The record format predates the charging-state field. Each run is a complete RFC-0600 record. The table gives each run's medians; the raw output of every run follows.
 
 | Metric | Run 1 | Run 2 | Run 3 | Baseline status |
 |---|---|---|---|---|
@@ -59,9 +59,39 @@ Load average (1 / 5 / 15 min), before and after each run:
 ## Interpretation
 
 - Idle RSS and idle CPU were identical or near-identical in all three runs. They are the M0 baseline on this machine: about 1.8 MiB resident and effectively zero CPU with one reactor and one context.
-- Startup-to-ready, dispatch latency, and CPU per dispatch split into two levels across runs (about 21 µs vs 53 µs startup, 3 µs vs 8 µs dispatch). The split is between runs. Run 1's startup samples (17.9–33.3 µs) do not overlap those of runs 2 and 3 (44.0–150.0 µs), and the same holds for dispatch minimums (1.7 µs vs 6.0–6.5 µs). Individual samples within a run still have long tails. A likely cause is macOS placing the process on performance or efficiency cores. That is a hypothesis, not a measured fact. These figures are recorded but are not a baseline. A per-run median of 50 samples does not remove this kind of noise.
+- Startup-to-ready, dispatch latency, and CPU per dispatch split into two levels across runs (about 21 µs vs 53 µs startup, 3 µs vs 8 µs dispatch). The split is between runs. Run 1's startup samples (17.9–33.3 µs) do not overlap those of runs 2 and 3 (44.0–150.0 µs), and the same holds for dispatch minimums (1.7 µs vs 6.0–6.5 µs). Individual samples within a run still have long tails. The slower level matches efficiency-core placement: forcing the harness onto efficiency cores reproduces it (see the experiment below). These figures are recorded but are not a baseline. Under the amended RFC-0600, macOS timing figures are informative only, because macOS cannot pin a process to performance cores. A per-run median of 50 samples does not remove this kind of noise.
 - Earlier runs on the same machine (not committed) gave startup medians of 19, 45 and 70 µs, the last one on battery power.
 - None of these figures is a budget or a CI gate.
+
+## Follow-up: charging, and an efficiency-core experiment
+
+These runs used commit `9fe189211e0e2f7b325ed11cb0b0f2534c0bff81`. The harness is the same as at `56fa2b8`; only documentation changed between the two commits.
+
+Three more script runs, with the battery charging (21%, "charging"):
+
+| Metric | Run 4 | Run 5 | Run 6 |
+|---|---|---|---|
+| Runtime startup-to-ready median (ns) | 21125 | 32166 | 24521 |
+| Dispatch latency median (ns) | 1770 | 5229 | 5000 |
+| CPU per dispatch (ns) | 4760 | 10820 | 10220 |
+| Process cold start median (ns) | 10086771 | 7641208 | 10003667 |
+| Idle RSS median (KiB) | 1808 | 1808 | 1792 |
+| Idle CPU median (fraction of one core) | 0.000002 | 0.000002 | 0.000001 |
+
+Load average (1 / 5 / 15 min) went from 3.16 / 3.72 / 4.41 before run 4 to 1.42 / 2.76 / 3.91 after run 6. None of these runs reached the 53 µs startup level. The ratio of the largest to the smallest run median is still 1.52 for startup and 2.95 for dispatch, above the 1.20 stability limit.
+
+Next, the harness's `startup` and `dispatch` modes ran alone, alternating between the default scheduling and `taskpolicy -c background`. That policy moves a process to efficiency cores.
+
+| Pair | Mode | Startup median (ns) | Dispatch median (ns) | CPU per dispatch (ns) |
+|---|---|---|---|---|
+| 1 | default | 32375 | 4291 | 12540 |
+| 1 | efficiency cores | 52812 | 7375 | 16060 |
+| 2 | default | 29834 | 2729 | 8180 |
+| 2 | efficiency cores | 42667 | 7395 | 15080 |
+| 3 | default | 26937 | 4166 | 11880 |
+| 3 | efficiency cores | 49937 | 6000 | 14900 |
+
+With efficiency cores forced, startup was 43–53 µs and dispatch 6.0–7.4 µs. That matches the slower level of runs 2 and 3 above. The default runs stayed between 27 and 32 µs. macOS offers no way to pin a process to performance cores, so this experiment shows the cause but cannot remove it.
 
 ## Raw output
 
