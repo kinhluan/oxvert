@@ -22,7 +22,13 @@ fi
 
 build_cmd="cargo build --release --locked -p oxvert --example m0_baseline"
 $build_cmd >&2
+
+# Load average (1, 5, 15 min) around the run makes the idle statement
+# checkable after the fact. It is recorded, not used as a pass line.
+load_average() { uptime | sed -E 's/.*load averages?: //; s/,? +/ \/ /g'; }
+load_before=$(load_average)
 results=$("$root/target/release/examples/m0_baseline" all)
+load_after=$(load_average)
 
 case "$(uname -s)" in
   Darwin)
@@ -71,6 +77,8 @@ or a CI gate.
 | Container limits | none |
 | Error count | 0 (the harness exits non-zero on any invalid sample) |
 | Machine idle | operator statement: no other benchmark was running |
+| Load average before run (1 / 5 / 15 min) | $load_before |
+| Load average after run (1 / 5 / 15 min) | $load_after |
 
 \`rustc -vV\`:
 
