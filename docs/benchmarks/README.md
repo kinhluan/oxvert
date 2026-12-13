@@ -1,6 +1,6 @@
 # Benchmarks
 
-Benchmark records store measured outcomes. Nothing in this directory has been measured. RFC-0600 is Accepted and defines the measurement method. It sets no pass/fail threshold. RFC-0601 will define enforcement. The figures below are aspirational labels from the concept, plus the M0 metric names from that method. They are not CI gates. Runtime startup-to-ready, process cold start, dispatch latency, and CPU time per dispatch each have their own row. The cold-startup row keeps the aspirational 50 ms label and does not receive those results. Idle RSS, idle CPU, and CPU time per completed operation stay separate rows. Every row below is unmeasured, and none of them is a gate.
+Benchmark records store measured outcomes. The first M0 runtime record is [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md): idle RSS and idle CPU are a baseline on that machine; the startup and dispatch figures were unstable across runs and are recorded without being a baseline. RFC-0600 is Accepted and defines the measurement method. It sets no pass/fail threshold. RFC-0601 will define enforcement. The figures below are aspirational labels from the concept, plus the M0 metric names from that method. They are not CI gates. Runtime startup-to-ready, process cold start, dispatch latency, and CPU time per dispatch each have their own row. The cold-startup row keeps the aspirational 50 ms label and does not receive those results. Idle RSS, idle CPU, and CPU time per completed operation stay separate rows. Rows without a record link are unmeasured. No row is a gate.
 
 | Metric | Result |
 |---|---|
@@ -8,12 +8,12 @@ Benchmark records store measured outcomes. Nothing in this directory has been me
 | Incremental business logic build (aspirational < 1 s) | not measured |
 | Incremental event handler build (aspirational < 2 s) | not measured |
 | Cold startup (aspirational < 50 ms) | not measured |
-| Runtime startup-to-ready | not measured |
-| Process cold start | not measured |
-| Dispatch latency | not measured |
-| CPU time per dispatch | not measured |
-| Idle RSS | not measured |
-| Idle CPU | not measured |
+| Runtime startup-to-ready | unstable: 21–54 µs median across 3 runs, [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md) |
+| Process cold start | unstable: 8.0–10.2 ms median across 3 runs, [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md) |
+| Dispatch latency | unstable: 3.2–8.3 µs median across 3 runs, [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md) |
+| CPU time per dispatch | unstable: 8.4–19.0 µs across 3 runs, [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md) |
+| Idle RSS | 1792 KiB (macOS `ps`, 1 reactor, 1 context), [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md) |
+| Idle CPU | ≈0 (0.000003–0.000005 of one core), [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md) |
 | CPU time per completed operation | not measured |
 | Binary size | not measured |
 | Dependency count | not measured |
