@@ -96,7 +96,7 @@ The M0 benchmark harness measures runtime startup, process cold start, dispatch 
 ./scripts/m0-baseline.sh --machine-idle
 ```
 
-No baseline record has been committed yet, and no figure is a performance target or a CI gate. See [benchmarks](docs/benchmarks/README.md).
+First record (Apple M1, one reactor, one context): **idle RSS about 1.8 MiB and idle CPU effectively zero**. Startup and dispatch timings were unstable across runs on that laptop, so they are recorded but are not a baseline yet. No figure is a performance target or a CI gate. See [benchmarks](docs/benchmarks/README.md).
 
 ## FAQ
 
