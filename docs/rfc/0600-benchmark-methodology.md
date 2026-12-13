@@ -255,8 +255,11 @@ There is no previous OxVert baseline to migrate. Existing "not measured" cells s
 | Date | Reviewer | Decision | Reviewed commit | PR / issue |
 |---|---|---|---|---|
 | 2026-12-13 | kinhluan | Accepted | a1680b450f6f5f60dfac2c4779b1230620bff665 | https://github.com/kinhluan/oxvert/pull/6 |
+| 2026-12-13 | kinhluan | Accepted | f402b7962e31a92e9af0e4c3da6fa962afb4fbb9 | https://github.com/kinhluan/oxvert/pull/10 |
 
 Decision: the maintainer explicitly instructed Claude to record acceptance under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the agent's technical review is not the decision. The written review is [2026-12-13 benchmark methodology review](../reviews/2026-12-13-benchmark-methodology-review.md). Acceptance covers the method and the harness at the reviewed commit. It accepts no result, no budget, and no CI gate. This recording change does not alter normative text.
+
+Latest decision: the maintainer explicitly instructed Claude to record acceptance of the timing-stability amendment under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`. The written review is [2026-12-13 timing-stability review](../reviews/2026-12-13-benchmark-timing-stability-review.md). The amendment adds the three-run protocol, the 1.20 run-median ratio for timing metrics, the pinned-machine requirement for a timing baseline, and the per-run load, power and pinning fields. The earlier row covers only its own revision. This recording change does not alter normative text.
 
 ## References
 
