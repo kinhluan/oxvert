@@ -1,6 +1,6 @@
 # RFC-0600 — Benchmark Methodology
 
-- Status: Proposed
+- Status: Accepted
 - Authors:
 - Created: 2026-12-10
 - Updated: 2026-12-10 (harness)
@@ -233,7 +233,11 @@ There is no previous OxVert baseline to migrate. Existing "not measured" cells s
 
 ## Review record
 
-None. Status is Proposed. It is not Accepted until a reviewer writes a row here with the date, login, decision, the commit that was reviewed, and a pull-request or issue id. The commit that adds the row is found from Git history and is not written into the row. An agent note is not a review record.
+| Date | Reviewer | Decision | Reviewed commit | PR / issue |
+|---|---|---|---|---|
+| 2026-12-13 | kinhluan | Accepted | a1680b450f6f5f60dfac2c4779b1230620bff665 | https://github.com/kinhluan/oxvert/pull/6 |
+
+Decision: the maintainer explicitly instructed Claude to record acceptance under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the agent's technical review is not the decision. The written review is [2026-12-13 benchmark methodology review](../reviews/2026-12-13-benchmark-methodology-review.md). Acceptance covers the method and the harness at the reviewed commit. It accepts no result, no budget, and no CI gate. This recording change does not alter normative text.
 
 ## References
 
