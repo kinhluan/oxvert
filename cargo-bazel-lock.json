@@ -1,5 +1,5 @@
 {
-  "checksum": "17b83ecde613c50741faae8f9832c10d008c85339482a28b3822bef1d0c389a5",
+  "checksum": "22177eda57f864bc37a58ff81e83a10d1f5409ba6b319a1bf9c16f5c5fe18684",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -429,6 +429,17 @@
     },
     "oxvert 0.0.0": {
       "common_attrs": {
+        "deps_dev": {
+          "common": [],
+          "selects": {
+            "cfg(unix)": [
+              {
+                "id": "libc 0.2.191",
+                "target": "libc"
+              }
+            ]
+          }
+        },
         "edition": "2024"
       },
       "library_target_name": "oxvert",
@@ -1494,6 +1505,7 @@
     "tokio 1.54.1"
   ],
   "direct_dev_deps": [
+    "libc 0.2.191",
     "loom 0.7.3"
   ],
   "workspace_members": {

@@ -13,6 +13,9 @@
 //! Internal modes `idle-child` and `ready-child` are the fresh processes the
 //! parent spawns for idle observation and process cold start.
 
+// getrusage has no safe std wrapper; each unsafe block carries a SAFETY note.
+#![allow(unsafe_code)]
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;

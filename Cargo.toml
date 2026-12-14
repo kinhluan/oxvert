@@ -6,3 +6,9 @@ members = [
     "crates/oxvert-eventbus",
 ]
 exclude = ["experiments"]
+
+[workspace.lints.rust]
+# The library crates contain no unsafe code. A target that needs it opts out
+# explicitly with #![allow(unsafe_code)] and a SAFETY comment per block.
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
