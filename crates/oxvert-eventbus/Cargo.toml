@@ -7,3 +7,6 @@ publish = false
 
 [dependencies]
 oxvert-core = { path = "../oxvert-core" }
+
+[lints]
+workspace = true

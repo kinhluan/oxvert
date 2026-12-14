@@ -13,6 +13,12 @@ pub use oxvert_core::{
     StartError, SubmitHandle, current_context_id, current_reactor_id,
 };
 
+/// Compiles and runs the Rust code blocks in the repository README, so the
+/// quick example cannot drift from the API. Only `cargo test` sees this item.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+pub struct ReadmeDoctests;
+
 #[cfg(test)]
 mod tests {
     #[test]

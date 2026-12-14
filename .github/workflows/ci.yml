@@ -1,7 +1,9 @@
 name: ci
 
 on:
+  # Branch pushes are covered by their pull request; main still runs after merge.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -16,13 +18,24 @@ on:
         required: true
         type: string
 
+# The job only reads the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # rust-toolchain.toml still selects the pinned Rust version.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
@@ -41,6 +54,11 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Bazel test
         run: bazel test //... --test_tag_filters=-stress
+      - name: Bazel lockfiles unchanged by the build
+        # crate_universe already fails on a stale cargo-bazel-lock.json. Bazel
+        # updates MODULE.bazel.lock in place by default, so a missed update
+        # shows up only as a diff after the build.
+        run: git diff --exit-code -- MODULE.bazel.lock cargo-bazel-lock.json
       - name: Bazel core stress (always execute)
         run: bazel test //crates/oxvert:stress --nocache_test_results --test_output=streamed
       - name: Extended core stress
