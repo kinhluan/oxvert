@@ -12,6 +12,7 @@ Read in this order when the pages overlap. The rule under each row says which fi
 | [roadmap.md](roadmap.md) | Milestone order and the M0 gate | The gate checkboxes on that page are the status of the gate |
 | [upstream/vertx-pin.md](upstream/vertx-pin.md) | The only version source: tags, commits, license, paths | This file wins over the concept, the roadmap, and any RFC that restates a tag or commit |
 | [upstream/m0-contracts.md](upstream/m0-contracts.md) | Observed Vert.x behavior for M0. The OxVert column is undecided | This file wins over the concept on what the pin does. An RFC may propose a divergence. It does not rewrite the observation |
+| [upstream/m1-resource-ownership.md](upstream/m1-resource-ownership.md) | Observed Vert.x close and ownership behavior for M1 (CloseFuture, CloseSequence) | Evidence for RFC-0202. It does not choose OxVert behavior |
 | [rfc/README.md](rfc/README.md) | RFC index and the status rules in RFC-0000 | An Accepted RFC is the decision. A Draft RFC is a proposal. The concept, vision, architecture, and roadmap do not override either |
 | [adr/README.md](adr/README.md) | Why a choice was made, after review | An ADR does not get ahead of the RFC it records |
 | [benchmarks/README.md](benchmarks/README.md) | Metric names and results | An unmeasured row is not a threshold and not a CI gate. RFC-0600 is Accepted and defines the method. It sets no gate |
