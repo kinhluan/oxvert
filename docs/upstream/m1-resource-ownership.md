@@ -41,5 +41,5 @@ Evidence from commit `52484be1a68f5edf858809e093ef98453af434e5` (tag `5.2.4`). P
 | Registration after close | `add` returns false | RFC-0202 (proposed: error) |
 | Sibling close order | Concurrent, unspecified | RFC-0202 (proposed: reverse registration order) |
 | Hook failure | Swallowed; owner succeeds | RFC-0202 (proposed: reported in the outcome) |
-| Deadline | None | RFC-0202 (proposed: one deadline per close) |
+| Deadline | None | RFC-0202 (proposed: a cleanup deadline set by the first close, separate from each caller's wait) |
 | Unreachable owner | Mentioned in the class comment, path not traced | RFC-0202 (proposed: implicit close plus report) |
