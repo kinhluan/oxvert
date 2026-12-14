@@ -3,7 +3,7 @@
 - Status: Draft
 - Authors: Claude (agent), for `kinhluan`
 - Created: 2026-12-14
-- Updated: 2026-12-14 (maintainer decisions on the open questions; deadline semantics)
+- Updated: 2026-12-14 (reentrant close error; waiter signal keeps the final outcome)
 - Depends on: 0003, 0100, 0101
 - Tracking issue:
 - Upstream reference (tag/commit/path): Vert.x `5.2.4`, `52484be1a68f5edf858809e093ef98453af434e5`, `vertx-core/src/main/java/io/vertx/core/internal/CloseFuture.java` and `CloseSequence.java`. Evidence: [m1-resource-ownership.md](../upstream/m1-resource-ownership.md).
@@ -291,9 +291,9 @@ These apply once this RFC is accepted.
 ## Concurrency, ownership and failure modes
 
 - **Registration racing close.** Registration and close go through one atomic state, so no registration can be accepted and then never cleaned up. A Loom model of this race, like the RFC-0101 lifecycle model, is a conformance requirement.
-- **Close from another thread.** The `Send` handle submits the close as a unit on the scope's context. All entry bookkeeping stays on the reactor thread, so no lock is held across an await. Each waiting caller is woken by the scope's completion signal.
+- **Close from another thread.** The `Send` handle submits the close as a unit on the scope's context. All entry bookkeeping stays on the reactor thread, so no lock is held across an await. Each waiting caller is woken by the scope's completion signal. The signal retains the final outcome, so a waiter that arrives after completion still observes it.
 - **A hook that registers with its own scope.** The registration gets `Closed`, because the scope is already `Closing`.
-- **A hook that closes its own scope.** Awaiting the scope's own completion inside one of its hooks would deadlock the sequence, so the call returns `RuntimeError::WrongContext`. The exact error kind is decided at implementation.
+- **A hook that closes its own scope.** Awaiting the scope's own completion inside one of its hooks would deadlock the sequence: the scope cannot reach `Closed` until the hook returns, and the hook would be waiting for `Closed`. The call returns `RuntimeError::ReentrantClose` immediately and does not wait. The hook is still running on the correct context. `WrongContext` stays reserved for a call whose context is not current.
 - **A task that is polling when cancellation starts.** It is dropped after the current poll returns. A poll that never returns blocks the reactor, as it does today.
 - **A panic in a task destructor or in a hook.** It is caught, recorded, and the sequence continues.
 - **Reactor failure during close.** Waiting callers receive `TimedOut` when their deadlines pass. The scope never reaches `Closed`. The runtime reports the reactor as failed, as RFC-0100 specifies.
@@ -346,6 +346,7 @@ Required before this RFC can move to Implemented:
 - **Context closed under an open scope:** the hooks are skipped and reported as `HookSkippedContextClosed`.
 - **Capacity:** registration number `scope_capacity + 1` fails with `AdmissionFull`, and completed tasks free their entries.
 - **Cancellation context:** task destructors run with the scope's context current.
+- **Reentrant close:** a hook that calls `close` on its own scope receives `RuntimeError::ReentrantClose` without waiting, and the cleanup sequence continues.
 
 Benchmarks (RFC-0600, separate workloads, not gates):
 
@@ -354,7 +355,7 @@ Benchmarks (RFC-0600, separate workloads, not gates):
 
 ## Migration / compatibility
 
-The change is additive. `Context`, `Runtime` and their outcomes are unchanged. Code that does not use scopes behaves as before. Shutdown keeps its current contract until a separate amendment to RFC-0100 is accepted.
+The change is additive except for one point. `Context`, `Runtime` and their outcomes are unchanged. Code that does not use scopes behaves as before. `RuntimeError` gains the variant `ReentrantClose`. `RuntimeError` is not `#[non_exhaustive]`, so a downstream exhaustive `match` on it stops compiling; under 0.x versioning this ships in a minor release with a changelog note. Shutdown keeps its current contract until a separate amendment to RFC-0100 is accepted.
 
 ## Decisions taken during drafting
 
@@ -365,11 +366,12 @@ The maintainer settled these questions on 2026-12-14. Acceptance of this RFC sti
 3. **Children share the parent's context in M1.** Spanning reactors would be a supervisor-style design (RFC-0204).
 4. **Shutdown should close root scopes first, under the shutdown deadline, and may return `TimedOut`.** This amends RFC-0100, so it needs its own review and approval before any implementation relies on it.
 5. **A dedicated, cloneable `CloseFailure` record in the public outcome.** Hooks may return any error, and the runtime converts it into a record.
+6. **`RuntimeError::ReentrantClose` for a hook that closes its own scope.** The call fails immediately. `WrongContext` is not reused, because the hook is on the correct context and the failure is re-entry.
+7. **The cross-thread completion signal is chosen at implementation.** It must retain the final outcome. No new dependency is added. `tokio::sync::watch` is the preferred carrier because the `sync` feature already includes it and a late waiter reads the stored value. A bare `Notify` is not sufficient on its own.
 
 ## Unresolved questions
 
-- **Error kind for a hook that closes its own scope.** `WrongContext` is proposed. A dedicated kind may be clearer.
-- **Waking waiters across threads.** The `Send` close handle needs a cross-thread completion signal, from Tokio `sync` or from the runtime's own notify. This is decided at implementation and needs no new dependency.
+- **Which primitive carries the cross-thread completion signal.** `tokio::sync::watch` is preferred. The choice stays open until implementation, provided the signal retains the final outcome and adds no dependency.
 
 ## Review record
 
