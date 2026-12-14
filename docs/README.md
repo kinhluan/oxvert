@@ -1,6 +1,6 @@
 # OxVert documentation
 
-**Status:** RFC-0000, RFC-0001, RFC-0002, RFC-0003, RFC-0005, RFC-0100, RFC-0101, and RFC-0600 are Accepted. Reactor and context are implemented in `oxvert-core`. Those RFC status lines stay Accepted.
+**Status:** RFC-0000, RFC-0001, RFC-0002, RFC-0003, RFC-0005, RFC-0100, RFC-0101, RFC-0202, and RFC-0600 are Accepted. Reactor and context are implemented in `oxvert-core`. Those RFC status lines stay Accepted.
 
 Read in this order when the pages overlap. The rule under each row says which file wins.
 
@@ -20,7 +20,7 @@ Read in this order when the pages overlap. The rule under each row says which fi
 
 ## What is not a source
 
-A review comment, an agent note, or a commit message does not accept an RFC. Acceptance is a review record in the RFC, as RFC-0000 describes. The first row for RFC-0000, RFC-0001, RFC-0002, RFC-0003, RFC-0005, RFC-0100, and RFC-0101 names commit `1a67932ea517dc4a91a684b4e9c79217f4a5ab69` and pull request <https://github.com/kinhluan/oxvert/pull/1>. RFC-0000, RFC-0100, and RFC-0101 also name commit `5951e4c48d8ffc759a96aa1f1b9516f412a21da8` and issue <https://github.com/kinhluan/oxvert/issues/2>. RFC-0003 and RFC-0005 also name commit `78a5dd48464938fa6a911875be2aaa14e9bd9799` and issue <https://github.com/kinhluan/oxvert/issues/3>. RFC-0600 has no review record.
+A review comment, an agent note, or a commit message does not accept an RFC. Acceptance is a review record in the RFC, as RFC-0000 describes. The first row for RFC-0000, RFC-0001, RFC-0002, RFC-0003, RFC-0005, RFC-0100, and RFC-0101 names commit `1a67932ea517dc4a91a684b4e9c79217f4a5ab69` and pull request <https://github.com/kinhluan/oxvert/pull/1>. RFC-0000, RFC-0100, and RFC-0101 also name commit `5951e4c48d8ffc759a96aa1f1b9516f412a21da8` and issue <https://github.com/kinhluan/oxvert/issues/2>. RFC-0003 and RFC-0005 also name commit `78a5dd48464938fa6a911875be2aaa14e9bd9799` and issue <https://github.com/kinhluan/oxvert/issues/3>. RFC-0600 names commits `a1680b450f6f5f60dfac2c4779b1230620bff665` (pull request <https://github.com/kinhluan/oxvert/pull/6>) and `f402b7962e31a92e9af0e4c3da6fa962afb4fbb9` (pull request <https://github.com/kinhluan/oxvert/pull/10>). RFC-0202 names commit `67ea92fec9f3745046f38f58c9c65482d311a992` and pull request <https://github.com/kinhluan/oxvert/pull/13>.
 
 `docs/upstream/` holds no Vert.x source. Do not copy that source into this repository.
 
