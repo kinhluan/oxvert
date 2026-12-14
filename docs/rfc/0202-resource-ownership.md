@@ -1,6 +1,6 @@
 # RFC-0202 — Resource Ownership
 
-- Status: Draft
+- Status: Accepted
 - Authors: Claude (agent), for `kinhluan`
 - Created: 2026-12-14
 - Updated: 2026-12-14 (reentrant close error; waiter signal keeps the final outcome)
@@ -375,7 +375,11 @@ The maintainer settled these questions on 2026-12-14. Acceptance of this RFC sti
 
 ## Review record
 
-None yet.
+| Date | Reviewer | Decision | Reviewed commit | PR / issue |
+|---|---|---|---|---|
+| 2026-12-14 | kinhluan | Accepted | 67ea92fec9f3745046f38f58c9c65482d311a992 | https://github.com/kinhluan/oxvert/pull/13 |
+
+Decision: the maintainer explicitly instructed Claude to record acceptance under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the agent's technical review is not the decision. The written review is [2026-12-14 resource ownership review](../reviews/2026-12-14-resource-ownership-review.md), and its three conditions apply at implementation review. Acceptance does not accept the proposed RFC-0100 shutdown amendment, which needs its own review record. This recording change does not alter normative text.
 
 ## References
 
