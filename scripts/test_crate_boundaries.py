@@ -221,7 +221,29 @@ class BoundaryCheck(unittest.TestCase):
 
     def test_tokio_in_core_passes_only_when_allowed(self):
         graph = good_graph(core_deps=[edge("tokio")])
+        _set_features(graph, "tokio", ["rt", "sync", "time"])
         self.assertEqual(violations(graph, tokio_allowed=True), [])
+
+    def test_tokio_feature_allowlist_is_rt_sync_time(self):
+        # RFC-0100 conformance test of the same name.
+        graph = good_graph(core_deps=[edge("tokio")])
+        _set_features(graph, "tokio", ["rt", "sync", "time"])
+        self.assertEqual(violations(graph, tokio_allowed=True), [])
+        for feature in ("full", "macros", "net", "fs", "io-util", "process", "signal", "rt-multi-thread"):
+            with self.subTest(feature=feature):
+                _set_features(graph, "tokio", ["rt", "sync", "time", feature])
+                self.assertEqual(
+                    violations(graph, tokio_allowed=True),
+                    ["tokio features must be a subset of rt, sync, and time: %s" % feature],
+                )
+
+    def test_tokio_missing_a_required_feature_fails(self):
+        graph = good_graph(core_deps=[edge("tokio")])
+        _set_features(graph, "tokio", ["rt", "sync"])
+        self.assertEqual(
+            violations(graph, tokio_allowed=True),
+            ["tokio must enable rt, sync, and time; missing: time"],
+        )
 
     def test_tokio_rt_sync_and_time_pass_when_allowed(self):
         graph = good_graph(core_deps=[edge("tokio")])
@@ -230,7 +252,7 @@ class BoundaryCheck(unittest.TestCase):
 
     def test_tokio_full_macros_and_net_fail_when_allowed(self):
         graph = good_graph(core_deps=[edge("tokio")])
-        _set_features(graph, "tokio", ["rt", "sync", "full", "macros", "net"])
+        _set_features(graph, "tokio", ["rt", "sync", "time", "full", "macros", "net"])
         self.assertEqual(
             violations(graph, tokio_allowed=True),
             ["tokio features must be a subset of rt, sync, and time: full, macros, net"],
