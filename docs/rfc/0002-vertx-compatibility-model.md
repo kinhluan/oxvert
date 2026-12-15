@@ -1,7 +1,7 @@
 # RFC-0002 — Vert.x Compatibility Model
 
 - Status: Accepted
-- Authors: @kinh.luan
+- Authors: @kinhluan
 - Created: 2026-12-10
 - Updated: 2026-12-10
 - Depends on: 0001

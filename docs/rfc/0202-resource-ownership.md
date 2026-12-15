@@ -1,7 +1,7 @@
 # RFC-0202 — Resource Ownership
 
 - Status: Accepted
-- Authors: @kinh.luan
+- Authors: @kinhluan
 - Created: 2026-12-14
 - Updated: 2026-12-15 (reactor failure during close)
 - Depends on: 0003, 0100, 0101

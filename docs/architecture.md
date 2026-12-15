@@ -77,7 +77,7 @@ The destructor-panic gap in the [architecture review](reviews/2026-12-10-current
 
 Cargo owns Cargo.lock and remains the compatibility path. Bazel/Bzlmod/rules_rust builds and tests the three crates beside Cargo, with a separate generated dependency lock. `rust-toolchain.toml` and `MODULE.bazel` pin Rust 1.99.1. The boundary checker reads Cargo metadata and the three `BUILD.bazel` files. Bazel covers the facade integration test and the runtime example. Remote cache and remote execution are not configured. See [RFC-0003](rfc/0003-architecture-module-boundaries.md) for the current build direction.
 
-At this snapshot, Cargo passes 72 core tests, two facade integration tests, and one package-name test in each other crate. Format, Clippy, stress tests, and the boundary checker pass; the checker has 31 tests. Loom runs three context and scope lifecycle models. These counts describe this revision, not future coverage or performance. Benchmark methodology is [RFC-0600](rfc/0600-benchmark-methodology.md), currently Proposed; no new baseline results are claimed.
+At this snapshot, Cargo passes 73 core tests, two facade integration tests, and one package-name test in each other crate. Format, Clippy, stress tests, and the boundary checker pass; the checker has 31 tests. Loom runs three context and scope lifecycle models. These counts describe this revision, not future coverage or performance. Benchmark methodology is [RFC-0600](rfc/0600-benchmark-methodology.md), currently Accepted; no new baseline results are claimed.
 
 ## Known limits and next decisions
 
@@ -87,7 +87,7 @@ At this snapshot, Cargo passes 72 core tests, two facade integration tests, and 
 - No measured evidence yet establishes low RAM/CPU, startup targets, or throughput superiority. Keep features minimal and measure before adding macros, unsafe code, pooling, or further abstractions.
 - This branch updates RFC-0100 to allow Tokio `time` for deadline sleeps, keeps other features forbidden, and updates RFC-0202 so reactor failure returns `RuntimeError::Failed` without completing the scope. These corrections still need a review record on their reviewed commit before RFC-0202 can move to Implemented. Runtime shutdown still does not close root scopes; that remains a separate RFC-0100 amendment.
 
-The next engineering step is stress validation, then a reproducible M0 baseline after RFC-0600 is Accepted. No baseline results exist. Broader toolkit features follow that foundation. The core is not complete.
+RFC-0600 is Accepted. The first record, [2026-12-13 macOS M1](benchmarks/results/2026-12-13-m0-runtime-macos-m1.md), sets idle RSS and idle CPU baselines; its timing metrics are informative only. A timing baseline needs a Linux machine with CPU pinning and a fixed frequency governor. Broader toolkit features follow that foundation. The core is not complete.
 
 ## License
 

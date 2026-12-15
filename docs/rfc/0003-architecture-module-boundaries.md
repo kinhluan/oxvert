@@ -1,7 +1,7 @@
 # RFC-0003 — Architecture and Module Boundaries
 
 - Status: Accepted
-- Authors: @kinh.luan
+- Authors: @kinhluan
 - Created: 2026-12-10
 - Updated: 2026-12-10
 - Depends on: 0001, 0002

@@ -2,7 +2,7 @@
 
 - Status: Draft
 - New files are created with status Draft.
-- Authors: @kinh.luan
+- Authors: @kinhluan
 - Created:
 - Updated:
 - Depends on:

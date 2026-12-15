@@ -1,7 +1,7 @@
 # RFC-0600 — Benchmark Methodology
 
 - Status: Accepted
-- Authors: @kinh.luan
+- Authors: @kinhluan
 - Created: 2026-12-10
 - Updated: 2026-12-15 (runtime Tokio time feature)
 - Depends on: 0005, 0100, 0101
