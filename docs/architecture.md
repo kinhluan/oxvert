@@ -1,10 +1,10 @@
 # OxVert Architecture
 
-**Status:** Implementation snapshot. Destructor-panic cleanup landed in `12b297f`. This page describes current code; accepted contracts remain in RFCs. It does not declare M0 complete or report performance results.
+**Status:** Implementation snapshot. ResourceScope implementation is underway against accepted RFC-0202. This page describes current code; accepted contracts remain in RFCs. It does not declare M1 complete or report performance results.
 
 ## Implemented boundary
 
-`oxvert` is the application facade. `oxvert-core` implements reactor startup, context dispatch, bounded task admission, context-local access and close, panic handling around polls/callbacks, and shutdown. `oxvert-eventbus` remains a placeholder. Verticles, deployment, ResourceScope, worker pools, timers, networking, and distributed messaging are future work.
+`oxvert` is the application facade. `oxvert-core` implements reactor startup, context dispatch, bounded task admission, context-local access and close, panic handling around polls/callbacks, shutdown, and ResourceScope ownership. `oxvert-eventbus` remains a placeholder. Verticles, deployment, worker pools, timers, networking, and distributed messaging are future work.
 
 ```mermaid
 flowchart TD
@@ -14,11 +14,13 @@ flowchart TD
     Admission --> LocalSet[Tokio LocalSet on dedicated reactor thread]
     LocalSet --> Unit[Unit wrapper around callback or future]
     Unit --> Context[Current context and local state]
+    Context --> Scope[ResourceScope tree]
+    Scope --> Cleanup[Cancel tasks / close hooks]
     Owner --> Stop[Stop admission / drain or cancel / join]
     Stop --> LocalSet
 ```
 
-Crate edges: `oxvert` → `oxvert-core`, `oxvert` → `oxvert-eventbus`, and `oxvert-eventbus` → `oxvert-core`. Core depends on Tokio with `rt` and `sync`. Networking and clustering are not core dependencies. See [RFC-0003](rfc/0003-architecture-module-boundaries.md).
+Crate edges: `oxvert` → `oxvert-core`, `oxvert` → `oxvert-eventbus`, and `oxvert-eventbus` → `oxvert-core`. Core depends on Tokio with `rt`, `sync`, and `time`. Networking and clustering are not core dependencies. See [RFC-0003](rfc/0003-architecture-module-boundaries.md).
 
 ## Code map
 
@@ -26,6 +28,8 @@ Crate edges: `oxvert` → `oxvert-core`, `oxvert` → `oxvert-eventbus`, and `ox
 |---|---|
 | [runtime.rs](../crates/oxvert-core/src/runtime.rs) | Builder, reactor threads, startup rollback, owner and submit handle, LocalSet lifetime |
 | [schedule.rs](../crates/oxvert-core/src/schedule.rs) | Per-context state, admission, permits, task wrapper, close cleanup, shutdown coordination |
+| [resource.rs](../crates/oxvert-core/src/resource.rs) | Scope tree, bounded registration, task cancellation, hook execution, deadlines and close reports |
+| [scope_lifecycle.rs](../crates/oxvert-core/src/scope_lifecycle.rs) | Atomic scope registration/close linearization and Loom model |
 | [context.rs](../crates/oxvert-core/src/context.rs) | Local and cross-thread handles, inline/enqueue decisions, local access and close |
 | [tls.rs](../crates/oxvert-core/src/tls.rs) | Reactor/current-context markers, context maps, local admission queue |
 | [job.rs](../crates/oxvert-core/src/job.rs) | Send and local task/callback envelopes |
@@ -49,7 +53,13 @@ A permit covers an admitted submission through its task lifetime, including Pend
 
 Each context has a `ContextState` shared by its handles and every admitted unit. One atomic word stores the closed bit and in-flight count. Admission reserves with CAS; close atomically sets the bit and observes the count in the same operation. Enqueue and unit completion do not take the runtime-wide lifecycle mutex. Per-reactor slot locks protect permits and admission queues.
 
-Panic reports live in a runtime-owned bounded queue, independent of context lifetime. Builder::panic_report_capacity sets the capacity (default 256); overflow evicts the oldest entry and increments dropped_panic_reports. panic_reports snapshots the queue, and take_panic_reports drains it. Draining does not reset the overflow counter. The queue uses a mutex on the panic path, not the normal per-poll path.
+Runtime reports live in one runtime-owned bounded queue, independent of context lifetime. It retains panic reports and implicit/context-close scope outcomes in recording order. Builder::report_capacity sets total capacity (default 256); the compatibility method `panic_report_capacity` sets the same capacity. Overflow evicts the oldest report and increments `dropped_reports`; panic-only snapshots and drain methods remain available.
+
+## Resource scopes
+
+Each runtime root scope owns a new context; child scopes share their parent's context. A scope bounds live task, child, and hook entries. Close runs child scopes in reverse creation order, waits for their outcomes, cancels owned tasks and waits until their futures have been dropped, then awaits close hooks in LIFO order. Task and hook destructors run with the scope context current. Hook failures are returned in a cloneable outcome; implicit close results and hooks skipped during context teardown enter the runtime report queue.
+
+The first close fixes the cleanup deadline. A caller may stop waiting with `TimedOut`; cleanup can continue. A hook that does not return from its current poll blocks that reactor. A waiter observes `RuntimeError::Failed` if its reactor fails before the scope outcome is finalized. Runtime shutdown still does not close root scopes; the proposed RFC-0100 amendment remains separate. See [RFC-0202](rfc/0202-resource-ownership.md).
 
 Local state uses checked RefCell borrowing on the reactor. Access requires the current context id; nested borrowing returns LocalsBusy. The entire reactor's local-map collection is borrowed during with_locals, so this is not independent per-map borrowing.
 
@@ -67,14 +77,15 @@ The destructor-panic gap in the [architecture review](reviews/2026-12-10-current
 
 Cargo owns Cargo.lock and remains the compatibility path. Bazel/Bzlmod/rules_rust builds and tests the three crates beside Cargo, with a separate generated dependency lock. `rust-toolchain.toml` and `MODULE.bazel` pin Rust 1.99.1. The boundary checker reads Cargo metadata and the three `BUILD.bazel` files. Bazel covers the facade integration test and the runtime example. Remote cache and remote execution are not configured. See [RFC-0003](rfc/0003-architecture-module-boundaries.md) for the current build direction.
 
-At this snapshot, Cargo passes 52 core tests, the facade integration test, and one package-name test in each crate. Format and Clippy pass. The boundary checker has 31 tests. These counts describe this revision, not future coverage or performance. Benchmark methodology is [RFC-0600](rfc/0600-benchmark-methodology.md), currently Proposed; no baseline results are claimed.
+At this snapshot, Cargo passes 72 core tests, two facade integration tests, and one package-name test in each other crate. Format, Clippy, stress tests, and the boundary checker pass; the checker has 31 tests. Loom runs three context and scope lifecycle models. These counts describe this revision, not future coverage or performance. Benchmark methodology is [RFC-0600](rfc/0600-benchmark-methodology.md), currently Proposed; no new baseline results are claimed.
 
 ## Known limits and next decisions
 
 - Admission is bounded per reactor and panic reports have an entry-count limit. Payload sizes, context creation, locals and ownership cycles still need workload-specific memory budgets. No total-byte memory bound is claimed.
 - Public ids are numeric and runtime-local. Typed identity wrappers may reduce misuse; avoid changing the public API without a concrete use case.
-- Cancellation handles, deadlines for individual operations, async resource cleanup, and lifecycle/deployment remain unimplemented. Context close is not ResourceScope or cancellation.
+- Cancellation handles, worker pools, and lifecycle/deployment remain unimplemented. Context close and runtime shutdown remain distinct from explicit ResourceScope close.
 - No measured evidence yet establishes low RAM/CPU, startup targets, or throughput superiority. Keep features minimal and measure before adding macros, unsafe code, pooling, or further abstractions.
+- This branch updates RFC-0100 to allow Tokio `time` for deadline sleeps, keeps other features forbidden, and updates RFC-0202 so reactor failure returns `RuntimeError::Failed` without completing the scope. These corrections still need a review record on their reviewed commit before RFC-0202 can move to Implemented. Runtime shutdown still does not close root scopes; that remains a separate RFC-0100 amendment.
 
 The next engineering step is stress validation, then a reproducible M0 baseline after RFC-0600 is Accepted. No baseline results exist. Broader toolkit features follow that foundation. The core is not complete.
 
@@ -86,4 +97,4 @@ Project license: [Apache-2.0](../LICENSE), approved by the project owner. Third-
 
 The atomic lifecycle word, runtime-owned report queue, orphan-local cleanup, local destructor context and StoppedWithFailures outcome landed in `0ca2738`. The maintainer approval of the matching RFC-0100 and RFC-0101 text is recorded in `44ef9fa`.
 
-The lifecycle word lives in `lifecycle.rs`. Loom model-checks it in CI: close racing one admission, and two closes racing the last unit. Each scenario asserts that exactly one side selects cleanup and that no unit begins after close. See [lifecycle-loom.md](testing/lifecycle-loom.md). This covers the atomic protocol only, not the whole runtime, Tokio scheduling, or local cleanup code.
+The context lifecycle word lives in `lifecycle.rs`; scope registration and close use `scope_lifecycle.rs`. Loom model-checks both protocols in CI. These models cover atomic ordering only, not Tokio scheduling or the full cleanup sequence. See [lifecycle-loom.md](testing/lifecycle-loom.md).

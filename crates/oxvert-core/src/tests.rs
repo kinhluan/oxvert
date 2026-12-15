@@ -114,6 +114,541 @@ fn package_name_matches_manifest() {
 }
 
 #[test]
+fn scope_cancels_tasks_before_running_lifo_hooks() {
+    use crate::resource::CloseOutcome;
+    use std::future::pending;
+
+    type Events = Arc<Mutex<Vec<(String, Option<u64>)>>>;
+    struct ObserveDrop(Events);
+    impl Drop for ObserveDrop {
+        fn drop(&mut self) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(("task-drop".to_string(), current_context_id()));
+        }
+    }
+
+    let runtime = auto(1, 1);
+    let scope = runtime.create_scope().unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+
+    scope
+        .spawn({
+            let events = Arc::clone(&events);
+            async move {
+                let _drop = ObserveDrop(events);
+                let _ = started_tx.send(());
+                pending::<()>().await;
+            }
+        })
+        .unwrap();
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("scoped task should start before close");
+    for label in ["first", "second"] {
+        scope
+            .on_close({
+                let events = Arc::clone(&events);
+                move || async move {
+                    events
+                        .lock()
+                        .unwrap()
+                        .push((label.to_string(), current_context_id()));
+                    Ok::<(), &'static str>(())
+                }
+            })
+            .unwrap();
+    }
+
+    let outcome = scope.close_blocking(Duration::from_secs(2)).unwrap();
+    assert_eq!(outcome, CloseOutcome::Closed);
+    let events = events.lock().unwrap().clone();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].0, "task-drop");
+    assert_eq!(events[0].1, events[1].1);
+    assert_eq!(events[1].0, "second");
+    assert_eq!(events[2].0, "first");
+    assert_eq!(events[1].1, events[2].1);
+}
+
+#[test]
+fn implicit_scope_close_is_retained_in_runtime_reports() {
+    use crate::resource::{CloseFailureKind, CloseOutcome};
+    use crate::runtime::RuntimeReport;
+
+    let runtime = auto(1, 4);
+    let scope = runtime.create_scope().unwrap();
+    let scope_id = scope.id();
+    scope
+        .on_close(|| async { Err::<(), _>("close failed") })
+        .unwrap();
+    drop(scope);
+
+    drive_until(&runtime, || {
+        runtime.reports().iter().any(|report| {
+            matches!(report,
+                RuntimeReport::ResourceScope { scope_id: id, implicit: true, .. } if *id == scope_id
+            )
+        })
+    });
+    assert!(matches!(
+        runtime.reports().as_slice(),
+        [RuntimeReport::ResourceScope {
+            outcome: CloseOutcome::ClosedWithFailures(failures),
+            implicit: true,
+            ..
+        }] if failures[0].kind == CloseFailureKind::HookError
+    ));
+}
+
+#[test]
+fn runtime_report_capacity_bounds_scope_and_panic_reports_together() {
+    let runtime = Builder::new().report_capacity(1).build().unwrap();
+    for _ in 0..2 {
+        drop(runtime.create_scope().unwrap());
+    }
+    drive_until(&runtime, || runtime.dropped_reports() == 1);
+    assert_eq!(runtime.reports().len(), 1);
+    assert_eq!(runtime.dropped_reports(), 1);
+}
+
+#[test]
+fn async_close_future_can_be_created_outside_a_tokio_runtime() {
+    let runtime = auto(1, 4);
+    let scope = runtime.create_scope().unwrap();
+    let close = scope.close(Duration::from_secs(2));
+    drop(close);
+    assert_eq!(
+        scope.close_blocking(Duration::from_secs(2)).unwrap(),
+        crate::resource::CloseOutcome::Closed
+    );
+}
+
+#[test]
+fn async_close_future_completes_on_a_tokio_caller() {
+    let runtime = auto(1, 4);
+    let scope = runtime.create_scope().unwrap();
+    let caller = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    assert_eq!(
+        caller
+            .block_on(scope.close(Duration::from_secs(2)))
+            .unwrap(),
+        crate::resource::CloseOutcome::Closed
+    );
+}
+
+#[test]
+fn runtime_shutdown_reports_hooks_skipped_for_open_scopes() {
+    use crate::resource::{CloseFailureKind, CloseOutcome};
+    use crate::runtime::RuntimeReport;
+
+    let runtime = auto(1, 4);
+    let scope = runtime.create_scope().unwrap();
+    let scope_id = scope.id();
+    let child = scope.child().unwrap();
+    let child_id = child.id();
+    scope
+        .on_close(|| async { Ok::<(), &'static str>(()) })
+        .unwrap();
+    child
+        .on_close(|| async { Ok::<(), &'static str>(()) })
+        .unwrap();
+
+    assert_eq!(
+        runtime.shutdown(Duration::from_secs(2)).unwrap(),
+        ShutdownOutcome::Stopped
+    );
+    let reports = runtime.reports();
+    let RuntimeReport::ResourceScope {
+        outcome: CloseOutcome::ClosedWithFailures(parent_failures),
+        implicit: false,
+        ..
+    } = reports
+        .iter()
+        .find(|report| {
+            matches!(report,
+                RuntimeReport::ResourceScope { scope_id: id, .. } if *id == scope_id
+            )
+        })
+        .unwrap()
+    else {
+        panic!("parent scope close should be reported");
+    };
+    assert!(parent_failures.iter().any(|failure| {
+        failure.scope_id == scope_id && failure.kind == CloseFailureKind::HookSkippedContextClosed
+    }));
+    assert!(parent_failures.iter().any(|failure| {
+        failure.scope_id == child_id && failure.kind == CloseFailureKind::HookSkippedContextClosed
+    }));
+    drop(scope);
+    drop(child);
+}
+
+#[test]
+fn scope_closes_children_in_reverse_order_before_parent_hooks() {
+    use crate::resource::CloseOutcome;
+
+    let runtime = auto(1, 8);
+    let parent = runtime.create_scope().unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut children = Vec::new();
+    for label in ["child-1", "child-2"] {
+        let child = parent.child().unwrap();
+        child
+            .on_close({
+                let events = Arc::clone(&events);
+                move || async move {
+                    events.lock().unwrap().push(label);
+                    Ok::<(), &'static str>(())
+                }
+            })
+            .unwrap();
+        children.push(child);
+    }
+    parent
+        .on_close({
+            let events = Arc::clone(&events);
+            move || async move {
+                events.lock().unwrap().push("parent");
+                Ok::<(), &'static str>(())
+            }
+        })
+        .unwrap();
+
+    assert_eq!(
+        parent.close_blocking(Duration::from_secs(2)).unwrap(),
+        CloseOutcome::Closed
+    );
+    assert_eq!(*events.lock().unwrap(), ["child-2", "child-1", "parent"]);
+    drop(children);
+}
+
+#[test]
+fn scope_capacity_bounds_live_entries_and_releases_completed_tasks() {
+    let runtime = Builder::new().scope_capacity(1).build().unwrap();
+    let scope = runtime.create_scope().unwrap();
+    let completed = Arc::new(AtomicBool::new(false));
+    scope
+        .spawn({
+            let completed = Arc::clone(&completed);
+            async move { completed.store(true, Ordering::SeqCst) }
+        })
+        .unwrap();
+    assert_eq!(
+        scope.on_close(|| async { Ok::<(), &'static str>(()) }),
+        Err(RuntimeError::AdmissionFull)
+    );
+    wait_flag(&completed);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match scope.on_close(|| async { Ok::<(), &'static str>(()) }) {
+            Ok(()) => break,
+            Err(RuntimeError::AdmissionFull) if Instant::now() < deadline => {
+                thread::yield_now();
+            }
+            result => panic!("entry did not become available: {result:?}"),
+        }
+    }
+    scope.close_blocking(Duration::from_secs(2)).unwrap();
+}
+
+#[test]
+fn runtime_admission_rejection_does_not_double_release_scope_entry() {
+    use crate::resource::CloseOutcome;
+
+    let runtime = auto(1, 1);
+    let blocker = runtime.create_context();
+    let gate = Gate::pending();
+    let started = Arc::clone(&gate.started);
+    let go = Arc::clone(&gate.go);
+    let waker = Arc::clone(&gate.waker);
+    blocker.spawn(gate).unwrap();
+    wait_flag(&started);
+
+    let scope = runtime.create_scope().unwrap();
+    assert_eq!(scope.spawn(async {}), Err(RuntimeError::AdmissionFull));
+    scope
+        .on_close(|| async { Ok::<(), &'static str>(()) })
+        .unwrap();
+    assert_eq!(
+        scope.close_blocking(Duration::from_secs(2)).unwrap(),
+        CloseOutcome::Closed
+    );
+    go.store(true, Ordering::SeqCst);
+    if let Some(waker) = waker.lock().unwrap().take() {
+        waker.wake();
+    }
+    drive_until(&runtime, || runtime.permits_in_use() == 0);
+}
+
+#[test]
+fn scoped_task_destructor_panic_is_recorded_without_killing_reactor() {
+    use crate::resource::{CloseFailureKind, CloseOutcome};
+    use std::future::pending;
+
+    struct PanicOnDrop;
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("scoped task destructor panic");
+        }
+    }
+
+    let runtime = auto(1, 4);
+    let scope = runtime.create_scope().unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    scope
+        .spawn(async move {
+            let _panic_on_drop = PanicOnDrop;
+            started_tx.send(()).unwrap();
+            pending::<()>().await;
+        })
+        .unwrap();
+    started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let CloseOutcome::ClosedWithFailures(failures) =
+        scope.close_blocking(Duration::from_secs(2)).unwrap()
+    else {
+        panic!("task destructor panic should appear in the outcome");
+    };
+    assert!(failures.iter().any(|failure| {
+        failure.kind == CloseFailureKind::TaskDestructorPanic
+            && failure.message == "scoped task destructor panic"
+    }));
+    assert_eq!(runtime.reactors_alive(), 1);
+}
+
+#[test]
+fn scope_collects_hook_errors_and_panics_then_continues() {
+    use crate::resource::{CloseFailureKind, CloseOutcome};
+
+    let runtime = auto(1, 8);
+    let scope = runtime.create_scope().unwrap();
+    let later_ran = Arc::new(AtomicBool::new(false));
+    scope
+        .on_close({
+            let later_ran = Arc::clone(&later_ran);
+            move || async move {
+                later_ran.store(true, Ordering::SeqCst);
+                Ok::<(), &'static str>(())
+            }
+        })
+        .unwrap();
+    scope
+        .on_close(|| async { Err::<(), _>("expected error") })
+        .unwrap();
+    scope
+        .on_close(|| async {
+            panic!("expected hook panic");
+            #[allow(unreachable_code)]
+            Ok::<(), &'static str>(())
+        })
+        .unwrap();
+
+    let CloseOutcome::ClosedWithFailures(failures) =
+        scope.close_blocking(Duration::from_secs(2)).unwrap()
+    else {
+        panic!("hook failures should be retained");
+    };
+    assert!(later_ran.load(Ordering::SeqCst));
+    assert_eq!(failures.len(), 2);
+    assert_eq!(failures[0].kind, CloseFailureKind::HookPanic);
+    assert_eq!(failures[1].kind, CloseFailureKind::HookError);
+}
+
+#[test]
+fn hook_cannot_wait_for_its_own_scope_close() {
+    let runtime = auto(1, 4);
+    let scope = runtime.create_scope().unwrap();
+    let reentrant = scope.send();
+    scope
+        .on_close(move || async move {
+            assert_eq!(
+                reentrant.close_blocking(Duration::from_secs(1)),
+                Err(RuntimeError::ReentrantClose)
+            );
+            Ok::<(), &'static str>(())
+        })
+        .unwrap();
+    assert_eq!(
+        scope.close_blocking(Duration::from_secs(2)).unwrap(),
+        crate::resource::CloseOutcome::Closed
+    );
+}
+
+#[test]
+fn timed_out_waiter_can_join_the_same_cleanup_later() {
+    use crate::resource::{CloseFailureKind, CloseOutcome};
+
+    let runtime = auto(1, 4);
+    let scope = runtime.create_scope().unwrap();
+    let older_hook_ran = Arc::new(AtomicBool::new(false));
+    scope
+        .on_close({
+            let older_hook_ran = Arc::clone(&older_hook_ran);
+            move || async move {
+                older_hook_ran.store(true, Ordering::SeqCst);
+                Ok::<(), &'static str>(())
+            }
+        })
+        .unwrap();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let release = Arc::new(std::sync::Barrier::new(2));
+    scope
+        .on_close({
+            let release = Arc::clone(&release);
+            move || async move {
+                entered_tx.send(()).unwrap();
+                release.wait();
+                std::future::pending::<Result<(), &'static str>>().await
+            }
+        })
+        .unwrap();
+
+    let first = scope.close_blocking(Duration::from_millis(20)).unwrap();
+    assert_eq!(first, CloseOutcome::TimedOut);
+    entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    release.wait();
+    let later = scope.close_blocking(Duration::from_secs(2)).unwrap();
+    let CloseOutcome::ClosedWithFailures(failures) = later else {
+        panic!("expired cleanup deadline should record a cancelled hook");
+    };
+    assert!(
+        failures
+            .iter()
+            .any(|failure| { failure.kind == CloseFailureKind::HookCancelledAtDeadline })
+    );
+    assert!(
+        failures
+            .iter()
+            .any(|failure| { failure.kind == CloseFailureKind::HookSkippedAtDeadline })
+    );
+    assert!(!older_hook_ran.load(Ordering::SeqCst));
+}
+
+#[test]
+fn panicking_hook_future_drop_is_reported_and_cleanup_finishes() {
+    use crate::resource::{CloseFailureKind, CloseOutcome};
+    use std::future::pending;
+
+    struct PanicOnDrop;
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("hook future destructor panic");
+        }
+    }
+
+    let runtime = auto(1, 4);
+    let scope = runtime.create_scope().unwrap();
+    scope
+        .on_close(|| async {
+            let _panic_on_drop = PanicOnDrop;
+            pending::<Result<(), &'static str>>().await
+        })
+        .unwrap();
+
+    assert_eq!(
+        scope.close_blocking(Duration::from_millis(10)).unwrap(),
+        CloseOutcome::TimedOut
+    );
+    let outcome = scope.close_blocking(Duration::from_secs(2)).unwrap();
+    let CloseOutcome::ClosedWithFailures(failures) = outcome else {
+        panic!("forced close should report failures: {outcome:?}");
+    };
+    assert!(
+        failures
+            .iter()
+            .any(|failure| { failure.kind == CloseFailureKind::HookCancelledAtDeadline })
+    );
+    assert!(failures.iter().any(|failure| {
+        failure.kind == CloseFailureKind::HookPanic
+            && failure.message == "hook future destructor panic"
+    }));
+    assert_eq!(runtime.reactors_alive(), 1);
+}
+
+#[test]
+fn concurrent_scope_closes_share_one_sequence_and_outcome() {
+    use crate::resource::CloseOutcome;
+
+    let runtime = auto(1, 4);
+    let scope = runtime.create_scope().unwrap().send();
+    let calls = Arc::new(AtomicUsize::new(0));
+    scope
+        .on_close({
+            let calls = Arc::clone(&calls);
+            move || async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok::<(), &'static str>(())
+            }
+        })
+        .unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(3));
+    let first = {
+        let scope = scope.clone();
+        let barrier = Arc::clone(&barrier);
+        thread::spawn(move || {
+            barrier.wait();
+            scope.close_blocking(Duration::from_secs(2))
+        })
+    };
+    let second = {
+        let scope = scope.clone();
+        let barrier = Arc::clone(&barrier);
+        thread::spawn(move || {
+            barrier.wait();
+            scope.close_blocking(Duration::from_secs(2))
+        })
+    };
+    barrier.wait();
+    let first = first.join().unwrap().unwrap();
+    let second = second.join().unwrap().unwrap();
+    assert_eq!(first, CloseOutcome::Closed);
+    assert_eq!(first, second);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn scope_waiter_returns_failed_when_its_reactor_fails() {
+    use std::future::pending;
+    let runtime = Builder::new().build().unwrap();
+    let scope = runtime.create_scope().unwrap().send();
+    let scope_observer = scope.clone();
+    let started = Arc::new(AtomicBool::new(false));
+    scope
+        .on_close({
+            let started = Arc::clone(&started);
+            move || async move {
+                started.store(true, Ordering::SeqCst);
+                pending::<Result<(), &'static str>>().await
+            }
+        })
+        .unwrap();
+
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let waiter = thread::spawn(move || {
+        ready_tx.send(()).unwrap();
+        scope.close_blocking(Duration::from_secs(5))
+    });
+    ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    wait_flag(&started);
+    runtime.panic_reactor(0);
+    assert_eq!(
+        waiter.join().unwrap(),
+        Err(RuntimeError::Failed),
+        "reactor failure must wake a close waiter before its deadline"
+    );
+    assert!(
+        !scope_observer.has_final_outcome(),
+        "a failed reactor cannot complete scope cleanup"
+    );
+    drop(runtime);
+}
+
+#[test]
 fn context_created_on_reactor_stays_there() {
     let runtime = auto(2, 8);
     let seed = runtime.create_context();

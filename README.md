@@ -8,7 +8,7 @@ OxVert is a Rust-native **reactive application toolkit** inspired by [Eclipse Ve
 
 OxVert is an independent project. It is not an official Eclipse Vert.x port and does not aim to be API-compatible with Vert.x.
 
-> **Status: early M0.** The runtime and context layer works and is tested. Public APIs are experimental. Verticles, the event bus, networking and timers are not implemented yet. Do not use it in production.
+> **Status: early M1.** The runtime, context layer, and ResourceScope implementation are experimental. Verticles, the event bus, networking and timers are not implemented yet. Do not use it in production.
 
 ## Why OxVert
 
@@ -54,12 +54,13 @@ bazelisk run //crates/oxvert:runtime
 - **Context affinity:** stable context identity, context-local state, inline and queued dispatch, and `!Send` async tasks.
 - **Bounded admission:** a per-reactor capacity limit; a full queue returns an error and nothing is dropped silently.
 - **Context lifecycle:** close, and cleanup on the owning reactor. A single atomic word coordinates close and admission, and Loom model-checks it.
+- **Resource ownership:** scopes own child scopes, tasks, and async close hooks. Close runs children in reverse creation order, cancels tasks, then runs hooks in LIFO order. Hook failures and skipped hooks are observable.
 - **Panic isolation:** panics in callbacks, task polls, task destructors and local cleanup are caught. Panic reports go into a bounded queue that counts overflow.
 - **Graceful shutdown:** deadlines and thread joins, with distinct `Stopped`, `StoppedWithFailures` and `TimedOut` outcomes.
 
 ## Not yet implemented
 
-Resource scopes, verticles and deployment, worker pools, timers, the event bus, and networking. See the [roadmap](docs/roadmap.md).
+Verticles and deployment, worker pools, timers, the event bus, and networking. See the [roadmap](docs/roadmap.md).
 
 Known limits:
 - A user callback, poll or destructor that never returns blocks its reactor.
@@ -75,7 +76,7 @@ cargo test --workspace
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 ./scripts/check-crate-boundaries.sh     # dependency rules from RFC-0003
-./scripts/test-lifecycle-loom.sh        # Loom model check of the lifecycle word
+./scripts/test-lifecycle-loom.sh        # Loom models for context and scope lifecycle words
 bazelisk test //...
 ```
 

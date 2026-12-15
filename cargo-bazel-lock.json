@@ -1,5 +1,5 @@
 {
-  "checksum": "22177eda57f864bc37a58ff81e83a10d1f5409ba6b319a1bf9c16f5c5fe18684",
+  "checksum": "9c9a5695dd4e9a8d02b3e2d24a0f3171876295380ed86dcc992b7890129e2806",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -894,7 +894,8 @@
       "common_attrs": {
         "crate_features": [
           "rt",
-          "sync"
+          "sync",
+          "time"
         ],
         "deps": [
           {

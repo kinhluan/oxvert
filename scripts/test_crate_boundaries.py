@@ -223,9 +223,9 @@ class BoundaryCheck(unittest.TestCase):
         graph = good_graph(core_deps=[edge("tokio")])
         self.assertEqual(violations(graph, tokio_allowed=True), [])
 
-    def test_tokio_rt_and_sync_pass_when_allowed(self):
+    def test_tokio_rt_sync_and_time_pass_when_allowed(self):
         graph = good_graph(core_deps=[edge("tokio")])
-        _set_features(graph, "tokio", ["sync", "rt"])
+        _set_features(graph, "tokio", ["sync", "rt", "time"])
         self.assertEqual(violations(graph, tokio_allowed=True), [])
 
     def test_tokio_full_macros_and_net_fail_when_allowed(self):
@@ -233,7 +233,7 @@ class BoundaryCheck(unittest.TestCase):
         _set_features(graph, "tokio", ["rt", "sync", "full", "macros", "net"])
         self.assertEqual(
             violations(graph, tokio_allowed=True),
-            ["tokio features must be a subset of rt and sync: full, macros, net"],
+            ["tokio features must be a subset of rt, sync, and time: full, macros, net"],
         )
 
     def test_tokio_features_are_not_checked_while_disallowed(self):

@@ -1,32 +1,31 @@
 # RFC-0100 — Multi-Reactor Runtime
 
 - Status: Accepted
-- Authors:
+- Authors: @kinh.luan
 - Created: 2026-12-10
-- Updated: 2026-12-10
+- Updated: 2026-12-15 (Tokio time for reactor deadlines)
 - Depends on: 0002, 0003
 - Tracking issue:
 - Upstream reference (tag/commit/path): the pin in [vertx-pin.md](../upstream/vertx-pin.md). Observations are in [m0-contracts.md](../upstream/m0-contracts.md).
 
 ## Summary
 
-This RFC proposes how an OxVert runtime binds a context to one reactor, how admission permits bound live tasks, how a wake of an admitted task is kept, and how a shutdown timeout differs from a stopped reactor. It is a Draft proposal written from the upstream notes. It does not accept that design, and it does not add Tokio to the workspace.
+This RFC defines how an OxVert runtime binds a context to one reactor, how admission permits bound live tasks, how a wake of an admitted task is kept, and how a shutdown timeout differs from a stopped reactor. Its accepted design uses Tokio's current-thread runtime and `LocalSet`.
 
 ## Motivation
 
-M0 cannot start while reactor assignment, queue admission, shutdown, and panic are only open questions. The upstream note records Vert.x behavior and leaves the OxVert column undecided. This file is the proposal a reviewer can accept or reject.
+M0 required accepted decisions for reactor assignment, queue admission, shutdown, and panic handling. The upstream note records Vert.x behavior; this RFC records the accepted OxVert contract. Normative corrections require a new review record for the revised commit.
 
 ## Goals and non-goals
 
 Goals:
 
-- Propose one reactor for the life of a context.
-- Propose round-robin only for a context created off a reactor.
-- Propose admission permits that bound live tasks and submissions not yet passed to the reactor's `LocalSet`. A full admission returns a typed error and stores nothing.
-- Propose that a wake is the Tokio `Waker` of a task that already holds a permit. Tokio schedules that wake, including a wake from another thread. Repeated wakes are Tokio's task state. The reactor keeps no ready queue and no dedupe flag of its own.
-- Propose shutdown that stops admission and waits only until a caller-supplied deadline, without treating a timeout as an exited thread. The runtime owner lives on the creating thread. A task holds a submit handle. Dropping the owner requests that stop, then joins from the creating thread, even when shutdown was never called. It does not detach a reactor thread.
-- Propose panic behavior for unwind and for abort: the panicked task is retired, its permit returns, and the current context is restored.
-- Name the Tokio features a later accepted revision would enable.
+- Bind each context to one reactor for its lifetime, using round-robin only for contexts created off a reactor.
+- Bound live tasks and submissions not yet passed to the reactor's `LocalSet` with admission permits. A full admission returns a typed error and stores nothing.
+- Use the Tokio `Waker` for a task that already holds a permit. Tokio schedules that wake, including a wake from another thread; the reactor owns no ready queue or dedupe flag.
+- Stop admission and wait only until the caller-supplied shutdown deadline. A timeout does not mean the thread exited. The runtime owner stays on the creating thread and dropping it requests stop and joins without detaching the reactor.
+- On unwind, retire the panicked task, return its permit, and restore the current context. On abort, the process ends.
+- Define the Tokio feature allowlist for the runtime.
 
 Non-goals:
 
@@ -50,13 +49,13 @@ The compatibility classification of each choice is a row in RFC-0002. This RFC d
 
 ## Proposed design
 
-The following is the proposal under review.
+The following is the accepted design, with the Tokio `time` feature correction pending review as recorded below.
 
 ### Reactors
 
 One OS thread per reactor. That thread runs a Tokio current-thread runtime and a `LocalSet`. The runtime creates reactors, binds contexts, enqueues cross-thread work, and shuts down.
 
-Tokio features this proposal would enable, and only these: `rt` and `sync`. It would not enable `full`, `macros`, or `net`. This draft does not add the dependency. The workspace keeps no Tokio dependency while this RFC is Draft.
+The runtime enables Tokio features `rt`, `sync`, and `time`. The `time` feature supplies deadline timers on each current-thread reactor; a reactor uses `tokio::time::sleep_until` so it can wake at a deadline without blocking its thread. The runtime does not enable `full`, `macros`, or `net`.
 
 ### Assignment
 
@@ -208,7 +207,7 @@ The admission permits bound how many tasks exist. Queueing a wake does not grant
 
 ## Compile-time and runtime impact
 
-This change adds no crate and no dependency. A later revision that is Accepted and adds Tokio must, in the same change, update the boundary check so that only the features `rt` and `sync` are allowed, and `full`, `macros`, and `net` still fail the build.
+The runtime depends on Tokio with only `rt`, `sync`, and `time`. The boundary checker permits exactly these runtime features; `full`, `macros`, `net`, and other Tokio features remain forbidden. No new crate or external dependency is added for deadline timers.
 
 ## Security and observability
 
@@ -248,6 +247,7 @@ The names below are the contract. A test that requires the earlier scheduling tu
 - `failed_startup_leaves_no_reactor_thread`: if a later reactor fails to start, no reactor thread from that attempt is still running.
 - `unwind_panic_is_reported_and_reactor_continues`: a panicking poll is reported, that task is not polled again, and a later task on that reactor still runs, when unwind is enabled.
 - `panic_while_full_returns_the_permit_and_restores_context`: every permit is held, and one live task's outermost poll panics. That task is not polled again. A submission that the full set would have rejected is then accepted. The next dispatched callback observes its own context id.
+- `tokio_feature_allowlist_is_rt_sync_time`: the resolved runtime dependency enables `rt`, `sync`, and `time`; `full`, `macros`, `net`, and every other Tokio feature remain rejected by the boundary checker.
 
 Benchmarks are RFC-0600. No figure here is a threshold.
 
@@ -262,6 +262,10 @@ There is no released runtime to migrate. Relation to the pin is RFC-0002.
 - Whether a later API has a default deadline, and what a caller must be able to express.
 - Inline re-entry of the current context id is proposed in RFC-0101.
 - The MSRV.
+
+## Pending correction for review
+
+The existing review rows cover the Tokio feature set `rt` and `sync` only. This revision proposes adding `time` because deadline-driven scope cleanup must wake the current-thread reactor without blocking it. `full`, `macros`, `net`, and other features remain forbidden. The Accepted status and prior review rows do not record approval of this correction; a review must identify the commit containing it before this feature extension is treated as accepted.
 
 ## Review record
 

@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::task::Poll;
 use std::time::Duration;
 
-use oxvert::{Builder, RuntimeError, ShutdownOutcome, current_context_id};
+use oxvert::{Builder, CloseOutcome, RuntimeError, ShutdownOutcome, current_context_id};
 
 #[test]
 fn facade_runs_callback_and_async_task_then_shuts_down() {
@@ -53,6 +53,35 @@ fn facade_runs_callback_and_async_task_then_shuts_down() {
     );
     assert_eq!(runtime.reactors_alive(), 0);
     assert_eq!(context.execute(|| {}), Err(RuntimeError::Rejected));
+}
+
+#[test]
+fn facade_exposes_resource_scope_cleanup() {
+    let runtime = Builder::new().build().expect("runtime");
+    let scope = runtime.create_scope().expect("scope");
+    let (sender, receiver) = mpsc::channel();
+    for label in ["first", "second"] {
+        let sender = sender.clone();
+        scope
+            .on_close(move || async move {
+                sender.send(label).expect("hook result");
+                Ok::<(), &'static str>(())
+            })
+            .expect("register hook");
+    }
+
+    assert_eq!(
+        scope
+            .close_blocking(Duration::from_secs(2))
+            .expect("close scope"),
+        CloseOutcome::Closed
+    );
+    assert_eq!(receiver.recv().unwrap(), "second");
+    assert_eq!(receiver.recv().unwrap(), "first");
+    assert_eq!(
+        runtime.shutdown(Duration::from_secs(2)).unwrap(),
+        ShutdownOutcome::Stopped
+    );
 }
 
 async fn yield_once() {

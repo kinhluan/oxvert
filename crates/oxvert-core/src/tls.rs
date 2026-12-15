@@ -7,6 +7,7 @@ use crate::locals::LocalMap;
 thread_local! {
     static REACTOR: Cell<Option<usize>> = const { Cell::new(None) };
     static CLEANUP: Cell<Option<u64>> = const { Cell::new(None) };
+    static SCOPE_HOOK: Cell<Option<u64>> = const { Cell::new(None) };
     static CURRENT: Cell<Option<u64>> = const { Cell::new(None) };
     static UNIT_EPOCH: Cell<u64> = const { Cell::new(0) };
     static LOCALS: RefCell<HashMap<u64, LocalMap>> = RefCell::new(HashMap::new());
@@ -93,4 +94,12 @@ pub(crate) fn begin_cleanup(id: u64) -> CleanupGuard {
 }
 pub(crate) fn is_cleaning(id: u64) -> bool {
     CLEANUP.get() == Some(id)
+}
+
+pub(crate) fn replace_scope_hook(id: Option<u64>) -> Option<u64> {
+    SCOPE_HOOK.replace(id)
+}
+
+pub(crate) fn current_scope_hook() -> Option<u64> {
+    SCOPE_HOOK.get()
 }

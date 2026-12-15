@@ -9,8 +9,10 @@
 
 #[doc(inline)]
 pub use oxvert_core::{
-    Builder, Context, ContextSend, LocalMap, PanicReport, Runtime, RuntimeError, ShutdownOutcome,
-    StartError, SubmitHandle, current_context_id, current_reactor_id,
+    Builder, CloseFailure, CloseFailureKind, CloseOutcome, Context, ContextSend, LocalMap,
+    PanicReport, ResourceScope, ResourceScopeSend, Runtime, RuntimeError, RuntimeReport,
+    ScopeCloseFuture, ShutdownOutcome, StartError, SubmitHandle, current_context_id,
+    current_reactor_id,
 };
 
 /// Compiles and runs the Rust code blocks in the repository README, so the

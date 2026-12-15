@@ -1,9 +1,9 @@
 # RFC-0202 — Resource Ownership
 
 - Status: Accepted
-- Authors: Claude (agent), for `kinhluan`
+- Authors: @kinh.luan
 - Created: 2026-12-14
-- Updated: 2026-12-14 (reentrant close error; waiter signal keeps the final outcome)
+- Updated: 2026-12-15 (reactor failure during close)
 - Depends on: 0003, 0100, 0101
 - Tracking issue:
 - Upstream reference (tag/commit/path): Vert.x `5.2.4`, `52484be1a68f5edf858809e093ef98453af434e5`, `vertx-core/src/main/java/io/vertx/core/internal/CloseFuture.java` and `CloseSequence.java`. Evidence: [m1-resource-ownership.md](../upstream/m1-resource-ownership.md).
@@ -250,7 +250,7 @@ match scope.close_blocking(Duration::from_secs(5))? {
 ```
 
 - `ResourceScope` is `!Send`, like `Context`. `ResourceScope::send()` returns a `Send` handle that can register `Send` tasks and close the scope from another thread.
-- `close` is asynchronous. The future it returns completes on the caller's executor when the outcome is known.
+- `close` is asynchronous. Poll its returned future inside a Tokio runtime with time enabled; it completes on that caller runtime when the outcome is known. Synchronous callers use `close_blocking`.
 - `close_blocking` blocks a thread that is not a reactor thread. On a reactor thread it returns `RuntimeError::OnReactor`, as `shutdown` does.
 
 ## Normative semantics and invariants
@@ -296,7 +296,7 @@ These apply once this RFC is accepted.
 - **A hook that closes its own scope.** Awaiting the scope's own completion inside one of its hooks would deadlock the sequence: the scope cannot reach `Closed` until the hook returns, and the hook would be waiting for `Closed`. The call returns `RuntimeError::ReentrantClose` immediately and does not wait. The hook is still running on the correct context. `WrongContext` stays reserved for a call whose context is not current.
 - **A task that is polling when cancellation starts.** It is dropped after the current poll returns. A poll that never returns blocks the reactor, as it does today.
 - **A panic in a task destructor or in a hook.** It is caught, recorded, and the sequence continues.
-- **Reactor failure during close.** Waiting callers receive `TimedOut` when their deadlines pass. The scope never reaches `Closed`. The runtime reports the reactor as failed, as RFC-0100 specifies.
+- **Reactor failure during close.** Waiting callers receive `RuntimeError::Failed` as soon as the reactor failure is observed. The scope never reaches `Closed` and has no final close outcome. `TimedOut` remains reserved for a caller whose wait deadline expires while cleanup may still be running; a later close can observe the final outcome only if the reactor remains alive and cleanup completes.
 
 ## Resource limits and shutdown
 
@@ -347,6 +347,7 @@ Required before this RFC can move to Implemented:
 - **Capacity:** registration number `scope_capacity + 1` fails with `AdmissionFull`, and completed tasks free their entries.
 - **Cancellation context:** task destructors run with the scope's context current.
 - **Reentrant close:** a hook that calls `close` on its own scope receives `RuntimeError::ReentrantClose` without waiting, and the cleanup sequence continues.
+- **Reactor failure:** `scope_waiter_returns_failed_when_its_reactor_fails` starts close with a wait deadline, fails the owning reactor before that deadline, and requires the waiter to return `RuntimeError::Failed` promptly.
 
 Benchmarks (RFC-0600, separate workloads, not gates):
 
@@ -372,6 +373,10 @@ The maintainer settled these questions on 2026-12-14. Acceptance of this RFC sti
 ## Unresolved questions
 
 - **Which primitive carries the cross-thread completion signal.** `tokio::sync::watch` is preferred. The choice stays open until implementation, provided the signal retains the final outcome and adds no dependency.
+
+## Pending correction for review
+
+The existing review row covers the earlier rule that reactor failure during close returns `TimedOut`. This revision changes that result to `RuntimeError::Failed`: `TimedOut` means cleanup may continue and a later close may observe its result, while a failed reactor cannot finish cleanup. The scope has no final outcome after reactor failure. The existing acceptance row does not approve this correction; a review must identify the commit containing it.
 
 ## Review record
 

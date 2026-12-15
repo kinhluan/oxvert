@@ -1,9 +1,9 @@
 # RFC-0600 — Benchmark Methodology
 
 - Status: Accepted
-- Authors:
+- Authors: @kinh.luan
 - Created: 2026-12-10
-- Updated: 2026-12-13 (multi-run and timing stability)
+- Updated: 2026-12-15 (runtime Tokio time feature)
 - Depends on: 0005, 0100, 0101
 - Tracking issue:
 - Upstream reference (tag/commit/path): the pin in [vertx-pin.md](../upstream/vertx-pin.md). This RFC does not treat a Vert.x timing as an OxVert result.
@@ -221,7 +221,7 @@ No numerical resource budget is a CI gate. Reserved RFC-0613 is where a later re
 
 ## Compile-time and runtime impact
 
-The harness adds no crate and no CI job. It adds a Unix-only dev-dependency on `libc` to the facade crate. A dev-dependency is not part of the library graph that RFC-0003 limits, and the library still depends only on Tokio `rt` and `sync`. The harness adds no threshold.
+The harness adds no crate and no CI job. It adds a Unix-only dev-dependency on `libc` to the facade crate. A dev-dependency is not part of the library graph that RFC-0003 limits. The library uses only Tokio `rt`, `sync`, and `time`, as allowed by RFC-0100; the harness adds no threshold.
 
 ## Security and observability
 
@@ -249,6 +249,10 @@ There is no previous OxVert baseline to migrate. Existing "not measured" cells s
 
 - The product's default reactor count and queue capacity. The M0 series does not wait for them. It records one reactor.
 - The CI machine's CPU, memory, and whether it is shared. A CI record cannot be compared with a laptop record until both records exist and match the comparison rules.
+
+## Pending correction for review
+
+The accepted review rows predate the Tokio `time` feature used for runtime deadlines. This revision updates the library feature statement to match the proposed RFC-0100 correction. The benchmark harness adds no Tokio feature of its own. A review of the same commit should cover this alignment.
 
 ## Review record
 
