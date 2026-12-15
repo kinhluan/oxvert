@@ -313,7 +313,7 @@ These apply once this RFC is accepted.
 
 ## Security and observability
 
-- Every close has a final outcome. Implicit closes and hooks skipped by a context close go to the runtime's bounded report queue, which counts overflow.
+- Every close sequence that completes has a final outcome. If the owning reactor fails before the sequence completes, waiting callers receive `RuntimeError::Failed` and the scope has no final outcome. Implicit closes and hooks skipped by a context close go to the runtime's bounded report queue, which counts overflow.
 - Failure text is supplied by the application. The runtime does not log it.
 - Each failure carries a scope id, so it can be traced to its owner.
 
