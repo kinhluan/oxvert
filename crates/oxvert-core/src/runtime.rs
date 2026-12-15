@@ -9,6 +9,7 @@ use tokio::runtime::Builder as TokioBuilder;
 use tokio::task::LocalSet;
 
 use crate::context::ContextSend;
+use crate::resource::{CloseOutcome, ResourceScope, ResourceScopeSend};
 #[cfg(test)]
 use crate::schedule::SchedEvent;
 use crate::schedule::{self, Shared};
@@ -43,6 +44,18 @@ pub struct PanicReport {
     pub message: String,
 }
 
+/// A runtime-wide report. Panic reports and implicit scope-close outcomes share
+/// one bounded queue and retain their recording order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuntimeReport {
+    Panic(PanicReport),
+    ResourceScope {
+        scope_id: u64,
+        outcome: CloseOutcome,
+        implicit: bool,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeError {
     AdmissionFull,
@@ -56,6 +69,8 @@ pub enum RuntimeError {
     Closed,
     /// A reactor thread panicked. Submissions for its contexts are rejected.
     Failed,
+    /// A close hook tried to wait for the scope whose close sequence is running it.
+    ReentrantClose,
 }
 
 impl fmt::Display for RuntimeError {
@@ -69,6 +84,7 @@ impl fmt::Display for RuntimeError {
             Self::LocalsBusy => "context locals are already borrowed",
             Self::Closed => "the context is closed",
             Self::Failed => "a reactor thread panicked",
+            Self::ReentrantClose => "a close hook cannot close its own scope",
         };
         formatter.write_str(text)
     }
@@ -90,6 +106,7 @@ pub struct Builder {
     reactors: usize,
     capacity: usize,
     report_capacity: usize,
+    scope_capacity: usize,
     #[cfg(test)]
     fail_reactor: Option<usize>,
 }
@@ -106,6 +123,7 @@ impl Builder {
             reactors: 1,
             capacity: 32,
             report_capacity: 256,
+            scope_capacity: 4096,
             #[cfg(test)]
             fail_reactor: None,
         }
@@ -128,10 +146,22 @@ impl Builder {
         self
     }
 
-    /// Maximum retained panic reports across the runtime (default 256).
-    /// Overflow evicts the oldest report and increments dropped_panic_reports.
+    /// Maximum retained runtime reports of all kinds (default 256).
+    /// Overflow evicts the oldest report and increments the relevant drop counters.
     pub fn panic_report_capacity(mut self, capacity: usize) -> Self {
         self.report_capacity = capacity;
+        self
+    }
+
+    /// Maximum retained runtime reports of all kinds (default 256).
+    pub fn report_capacity(mut self, capacity: usize) -> Self {
+        self.report_capacity = capacity;
+        self
+    }
+
+    /// Maximum live tasks, hooks, and child scopes tracked by one resource scope.
+    pub fn scope_capacity(mut self, capacity: usize) -> Self {
+        self.scope_capacity = capacity;
         self
     }
 
@@ -146,7 +176,13 @@ impl Builder {
         let fail_at = self.fail_reactor;
         #[cfg(not(test))]
         let fail_at = None;
-        let shared = Shared::new(self.reactors, self.capacity, self.report_capacity, fail_at);
+        let shared = Shared::new(
+            self.reactors,
+            self.capacity,
+            self.report_capacity,
+            self.scope_capacity,
+            fail_at,
+        );
         let mut joins = Vec::with_capacity(self.reactors);
         for index in 0..self.reactors {
             let thread_shared = Arc::clone(&shared);
@@ -221,7 +257,7 @@ fn reactor_body(shared: Arc<Shared>, index: usize) {
         shared.report_startup(true);
         return;
     }
-    let tokio = match TokioBuilder::new_current_thread().build() {
+    let tokio = match TokioBuilder::new_current_thread().enable_time().build() {
         Ok(runtime) => runtime,
         Err(_) => {
             shared.report_startup(true);
@@ -232,6 +268,7 @@ fn reactor_body(shared: Arc<Shared>, index: usize) {
     // Declared before `local`, so it runs after the LocalSet drops its tasks.
     let _clear_locals = ClearLocals {
         shared: Arc::clone(&shared),
+        reactor: index,
     };
     let local = LocalSet::new();
     let shared_loop = Arc::clone(&shared);
@@ -243,16 +280,21 @@ fn reactor_body(shared: Arc<Shared>, index: usize) {
 /// Drops every context map after the reactor's tasks have been dropped.
 struct ClearLocals {
     shared: Arc<Shared>,
+    reactor: usize,
 }
 
 impl Drop for ClearLocals {
     fn drop(&mut self) {
         #[cfg(test)]
         self.shared.note_cleared_current(tls::current());
+        if thread::panicking() {
+            self.shared.mark_reactor_failed(self.reactor);
+        }
         let maps = tls::take_all_locals();
         for (id, map) in maps {
             self.shared.drop_locals(id, map);
         }
+        self.shared.context_closed_scopes_for_reactor(self.reactor);
     }
 }
 
@@ -272,6 +314,11 @@ impl Runtime {
     pub fn create_context(&self) -> ContextSend {
         let state = self.shared.open_context(caller_reactor(&self.shared));
         ContextSend::from_state(state, Arc::clone(&self.shared))
+    }
+
+    /// Creates a context and its root resource scope.
+    pub fn create_scope(&self) -> Result<ResourceScope, RuntimeError> {
+        ResourceScope::new_root(self.create_context(), self.shared.scope_capacity())
     }
 
     pub fn shutdown(&self, deadline: Duration) -> Result<ShutdownOutcome, RuntimeError> {
@@ -300,6 +347,16 @@ impl Runtime {
         self.shared.panic_reports()
     }
 
+    /// Snapshot all retained runtime reports in recording order.
+    pub fn reports(&self) -> Vec<RuntimeReport> {
+        self.shared.reports()
+    }
+
+    /// Removes all currently retained runtime reports in recording order.
+    pub fn take_reports(&self) -> Vec<RuntimeReport> {
+        self.shared.take_reports()
+    }
+
     /// Removes and returns all currently retained reports in recording order.
     pub fn take_panic_reports(&self) -> Vec<PanicReport> {
         self.shared.take_panic_reports()
@@ -308,6 +365,11 @@ impl Runtime {
     /// Reports evicted by the capacity limit. Draining does not reset this counter.
     pub fn dropped_panic_reports(&self) -> u64 {
         self.shared.dropped_panic_reports()
+    }
+
+    /// Reports of any kind evicted by the shared runtime report capacity.
+    pub fn dropped_reports(&self) -> u64 {
+        self.shared.dropped_reports()
     }
 
     #[cfg(test)]
@@ -358,6 +420,11 @@ impl SubmitHandle {
     pub fn create_context(&self) -> ContextSend {
         let state = self.shared.open_context(caller_reactor(&self.shared));
         ContextSend::from_state(state, Arc::clone(&self.shared))
+    }
+
+    /// Creates a context and its root resource scope.
+    pub fn create_scope(&self) -> Result<ResourceScopeSend, RuntimeError> {
+        ResourceScopeSend::new_root(self.create_context(), self.shared.scope_capacity())
     }
 
     pub fn reactors_alive(&self) -> usize {

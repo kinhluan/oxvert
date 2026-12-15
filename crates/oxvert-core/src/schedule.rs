@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
-use crate::job::{self, LocalBody, SendBody, SendJob, TaskBody};
+use crate::job::{self, ControlJob, LocalBody, SendBody, SendJob, TaskBody};
 use crate::lifecycle::Lifecycle;
 use crate::locals::LocalMap;
-use crate::runtime::{PanicReport, RuntimeError, ShutdownOutcome};
+use crate::resource::ScopeState;
+use crate::runtime::{PanicReport, RuntimeError, RuntimeReport, ShutdownOutcome};
 use crate::tls;
 
 thread_local! {
@@ -53,7 +54,9 @@ pub(crate) enum SchedKind {
 
 struct Slot {
     admission: VecDeque<SendJob>,
+    controls: VecDeque<ControlJob>,
     permits: usize,
+    live_controls: usize,
     /// Context ids whose local maps this reactor should drop. A clear does not take a permit.
     clears: Vec<u64>,
 }
@@ -62,7 +65,9 @@ impl Slot {
     fn new() -> Self {
         Self {
             admission: VecDeque::new(),
+            controls: VecDeque::new(),
             permits: 0,
+            live_controls: 0,
             clears: Vec::new(),
         }
     }
@@ -77,8 +82,10 @@ struct State {
     joins: Vec<std::thread::JoinHandle<()>>,
     /// Runtime-owned bounded history, including fire-and-forget and thread panics.
     /// A thread failure uses context id 0.
-    detached_panics: VecDeque<(u64, PanicReport)>,
+    detached_reports: VecDeque<(u64, RuntimeReport)>,
     dropped_reports: u64,
+    dropped_panic_reports: u64,
+    dropped_scope_reports: u64,
     #[cfg(test)]
     last_restore: Option<Option<u64>>,
     /// Current context observed while dropping context maps at reactor exit.
@@ -141,6 +148,7 @@ impl Drop for ContextState {
 enum Install {
     Send(SendJob),
     Local(crate::job::LocalJob),
+    Control(ControlJob),
 }
 
 struct Unit {
@@ -148,6 +156,7 @@ struct Unit {
     state: Arc<ContextState>,
     body: TaskBody,
     permit: bool,
+    control: bool,
     tracked: bool,
     shared: Arc<Shared>,
 }
@@ -171,6 +180,7 @@ impl Drop for Unit {
             shared: Arc::clone(&self.shared),
             state: Arc::clone(&self.state),
             release_permit: self.permit,
+            control: self.control,
             tracked: self.tracked,
         };
         self.permit = false;
@@ -223,6 +233,7 @@ struct FinishUnit {
     shared: Arc<Shared>,
     state: Arc<ContextState>,
     release_permit: bool,
+    control: bool,
     tracked: bool,
 }
 
@@ -230,6 +241,9 @@ impl Drop for FinishUnit {
     fn drop(&mut self) {
         if self.release_permit {
             self.shared.release_permit(self.state.reactor);
+        }
+        if self.control {
+            self.shared.release_control(self.state.reactor);
         }
         if self.tracked {
             self.shared.finish_tracked(&self.state);
@@ -286,16 +300,19 @@ pub(crate) struct Shared {
     reactor_count: usize,
     capacity: usize,
     report_capacity: usize,
+    scope_capacity: usize,
     fail_at: Option<usize>,
     next_context: AtomicU64,
     next_rr: AtomicUsize,
     next_task: AtomicU64,
     next_seq: AtomicU64,
-    next_panic: AtomicU64,
+    next_report: AtomicU64,
+    next_scope: AtomicU64,
     #[cfg(test)]
     ended_units: AtomicU64,
     /// Live contexts. Values are weak, so a closed context does not stay allocated.
     contexts: Mutex<HashMap<u64, Weak<ContextState>>>,
+    scopes: Mutex<HashMap<u64, Weak<ScopeState>>>,
     /// Runtime-wide lifecycle. Lock order is `mu`, then one slot.
     /// Never acquire `mu` while holding a slot lock.
     /// Enqueue, unit completion, and `is_closed` do not take `mu`.
@@ -307,6 +324,7 @@ pub(crate) struct Shared {
     grace: AtomicBool,
     /// One flag per reactor. Set when that thread panics, before it is joined.
     failed: Vec<AtomicBool>,
+    reactor_failure_notifies: Vec<Arc<Notify>>,
     /// The thread-panic message has already been stored in `detached_panics`.
     reported: Vec<AtomicBool>,
     #[cfg(test)]
@@ -320,6 +338,7 @@ impl Shared {
         reactor_count: usize,
         capacity: usize,
         report_capacity: usize,
+        scope_capacity: usize,
         fail_at: Option<usize>,
     ) -> Arc<Self> {
         let slots = (0..reactor_count)
@@ -328,23 +347,30 @@ impl Shared {
         let notify = (0..reactor_count)
             .map(|_| Arc::new(Notify::new()))
             .collect();
+        let reactor_failure_notifies = (0..reactor_count)
+            .map(|_| Arc::new(Notify::new()))
+            .collect();
         Arc::new(Self {
             reactor_count,
             capacity,
             report_capacity,
+            scope_capacity,
             fail_at,
             next_context: AtomicU64::new(1),
             next_rr: AtomicUsize::new(0),
             next_task: AtomicU64::new(1),
             next_seq: AtomicU64::new(1),
-            next_panic: AtomicU64::new(1),
+            next_report: AtomicU64::new(1),
+            next_scope: AtomicU64::new(1),
             #[cfg(test)]
             ended_units: AtomicU64::new(0),
             contexts: Mutex::new(HashMap::new()),
+            scopes: Mutex::new(HashMap::new()),
             slots,
             stop: AtomicBool::new(false),
             grace: AtomicBool::new(false),
             failed: (0..reactor_count).map(|_| AtomicBool::new(false)).collect(),
+            reactor_failure_notifies,
             reported: (0..reactor_count).map(|_| AtomicBool::new(false)).collect(),
             #[cfg(test)]
             bomb: (0..reactor_count).map(|_| AtomicBool::new(false)).collect(),
@@ -357,8 +383,10 @@ impl Shared {
                 started: 0,
                 thread_ids: vec![None; reactor_count],
                 joins: Vec::new(),
-                detached_panics: VecDeque::new(),
+                detached_reports: VecDeque::new(),
                 dropped_reports: 0,
+                dropped_panic_reports: 0,
+                dropped_scope_reports: 0,
                 #[cfg(test)]
                 last_restore: None,
                 #[cfg(test)]
@@ -468,6 +496,68 @@ impl Shared {
         state
     }
 
+    pub(crate) fn scope_capacity(&self) -> usize {
+        self.scope_capacity
+    }
+
+    pub(crate) fn next_scope_id(&self) -> u64 {
+        self.next_scope.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn register_scope(&self, scope: &Arc<ScopeState>) {
+        self.scopes
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(scope.id, Arc::downgrade(scope));
+    }
+
+    pub(crate) fn unregister_scope(&self, id: u64) {
+        self.scopes
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(&id);
+    }
+
+    fn scopes_for_context(&self, context_id: u64) -> Vec<Arc<ScopeState>> {
+        self.matching_scopes(|scope| scope.context_id() == context_id)
+    }
+
+    fn scopes_for_reactor(&self, reactor: usize) -> Vec<Arc<ScopeState>> {
+        self.matching_scopes(|scope| scope.reactor_id() == reactor)
+    }
+
+    /// Live scopes that match, roots first. The registry lock is released
+    /// before any upgraded handle can drop: a handle dropped here may be the
+    /// last one, and `ScopeState::drop` takes the same lock to unregister.
+    fn matching_scopes(&self, matches: impl Fn(&ScopeState) -> bool) -> Vec<Arc<ScopeState>> {
+        let live: Vec<Arc<ScopeState>> = {
+            let mut scopes = self.scopes.lock().unwrap_or_else(|err| err.into_inner());
+            let live = scopes.values().filter_map(Weak::upgrade).collect();
+            scopes.retain(|_, scope| scope.strong_count() > 0);
+            live
+        };
+        let mut matching: Vec<_> = live.into_iter().filter(|scope| matches(scope)).collect();
+        matching.sort_by_key(|scope| !scope.is_root());
+        matching
+    }
+
+    pub(crate) fn context_closed_scopes_for_reactor(&self, reactor: usize) {
+        if self.reactor_failed(reactor) {
+            return;
+        }
+        for scope in self.scopes_for_reactor(reactor) {
+            scope.context_closed();
+        }
+    }
+
+    pub(crate) fn reactor_failure_notify(&self, reactor: usize) -> Arc<Notify> {
+        Arc::clone(&self.reactor_failure_notifies[reactor])
+    }
+
+    pub(crate) fn reactor_failed(&self, reactor: usize) -> bool {
+        self.failed[reactor].load(Ordering::Acquire)
+    }
+
     pub(crate) fn enqueue_send(
         &self,
         state: Arc<ContextState>,
@@ -482,6 +572,44 @@ impl Shared {
                 body,
             });
         })?;
+        self.notify[reactor].notify_one();
+        Ok(())
+    }
+
+    pub(crate) fn enqueue_control(
+        self: &Arc<Self>,
+        state: Arc<ContextState>,
+        future: job::SendFuture,
+    ) -> Result<(), RuntimeError> {
+        let reactor = state.reactor;
+        if self.reactor_failed(reactor) {
+            return Err(RuntimeError::Failed);
+        }
+        if self.stop.load(Ordering::Acquire) {
+            return Err(RuntimeError::Rejected);
+        }
+        if let Err(clear) = state.begin_unit() {
+            self.finish_rollback(&state, clear);
+            return Err(RuntimeError::Closed);
+        }
+        let task_id = self.next_task.fetch_add(1, Ordering::Relaxed);
+        let mut slot = self.slot(reactor);
+        if self.reactor_failed(reactor) || self.stop.load(Ordering::Acquire) {
+            drop(slot);
+            self.finish_rollback(&state, state.end_unit());
+            return Err(if self.reactor_failed(reactor) {
+                RuntimeError::Failed
+            } else {
+                RuntimeError::Rejected
+            });
+        }
+        slot.controls.push_back(ControlJob {
+            task_id,
+            state,
+            future,
+        });
+        slot.live_controls += 1;
+        drop(slot);
         self.notify[reactor].notify_one();
         Ok(())
     }
@@ -578,22 +706,51 @@ impl Shared {
 
     pub(crate) fn panic_reports(&self) -> Vec<PanicReport> {
         self.lock()
-            .detached_panics
+            .detached_reports
+            .iter()
+            .filter_map(|(_, report)| match report {
+                RuntimeReport::Panic(report) => Some(report.clone()),
+                RuntimeReport::ResourceScope { .. } => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn take_panic_reports(&self) -> Vec<PanicReport> {
+        let mut state = self.lock();
+        let mut panics = Vec::new();
+        let mut retained = VecDeque::new();
+        for entry in state.detached_reports.drain(..) {
+            match entry.1 {
+                RuntimeReport::Panic(report) => panics.push(report),
+                other => retained.push_back((entry.0, other)),
+            }
+        }
+        state.detached_reports = retained;
+        panics
+    }
+
+    pub(crate) fn dropped_panic_reports(&self) -> u64 {
+        self.lock().dropped_panic_reports
+    }
+
+    pub(crate) fn dropped_reports(&self) -> u64 {
+        self.lock().dropped_reports
+    }
+
+    pub(crate) fn reports(&self) -> Vec<RuntimeReport> {
+        self.lock()
+            .detached_reports
             .iter()
             .map(|(_, report)| report.clone())
             .collect()
     }
 
-    pub(crate) fn take_panic_reports(&self) -> Vec<PanicReport> {
+    pub(crate) fn take_reports(&self) -> Vec<RuntimeReport> {
         self.lock()
-            .detached_panics
+            .detached_reports
             .drain(..)
             .map(|(_, report)| report)
             .collect()
-    }
-
-    pub(crate) fn dropped_panic_reports(&self) -> u64 {
-        self.lock().dropped_reports
     }
 
     #[cfg(test)]
@@ -725,7 +882,11 @@ impl Shared {
     /// loop is between polls. The queue and the permit count share the slot lock.
     fn idle(&self, reactor: usize) -> bool {
         let slot = self.slot(reactor);
-        slot.admission.is_empty() && slot.permits == 0 && tls::local_len() == 0
+        slot.admission.is_empty()
+            && slot.controls.is_empty()
+            && slot.live_controls == 0
+            && slot.permits == 0
+            && tls::local_len() == 0
     }
 
     fn drain(self: &Arc<Self>, reactor: usize) -> usize {
@@ -740,6 +901,9 @@ impl Shared {
     fn take_next(self: &Arc<Self>, reactor: usize) -> Option<Install> {
         let local_seq = tls::local_front_seq();
         let mut slot = self.slot(reactor);
+        if let Some(control) = slot.controls.pop_front() {
+            return Some(Install::Control(control));
+        }
         let shared_seq = slot.admission.front().map(|job| job.seq);
         match (local_seq, shared_seq) {
             (None, None) => None,
@@ -755,16 +919,24 @@ impl Shared {
     }
 
     fn spawn_one(self: &Arc<Self>, install: Install) {
-        let (task_id, state, body) = match install {
-            Install::Send(job) => (job.task_id, job.state, send_body(job.body)),
-            Install::Local(job) => (job.task_id, job.state, local_body(job.body)),
+        let (task_id, state, body, permit, control) = match install {
+            Install::Send(job) => (job.task_id, job.state, send_body(job.body), true, false),
+            Install::Local(job) => (job.task_id, job.state, local_body(job.body), true, false),
+            Install::Control(job) => (
+                job.task_id,
+                job.state,
+                TaskBody::Future(job.future),
+                false,
+                true,
+            ),
         };
         self.record_spawn(task_id);
         tokio::task::spawn_local(Unit {
             task_id,
             state,
             body,
-            permit: true,
+            permit,
+            control,
             tracked: true,
             shared: Arc::clone(self),
         });
@@ -778,14 +950,24 @@ impl Shared {
         self.notify[reactor].notify_one();
     }
 
+    fn release_control(&self, reactor: usize) {
+        {
+            let mut slot = self.slot(reactor);
+            slot.live_controls = slot.live_controls.saturating_sub(1);
+        }
+        self.notify[reactor].notify_one();
+    }
+
     fn drop_unspawned(&self, reactor: usize) {
         let local_jobs = tls::drain_local();
-        let send_jobs: Vec<SendJob> = {
+        let (send_jobs, control_jobs): (Vec<SendJob>, Vec<ControlJob>) = {
             let mut slot = self.slot(reactor);
             let jobs: Vec<SendJob> = slot.admission.drain(..).collect();
+            let controls: Vec<ControlJob> = slot.controls.drain(..).collect();
             let dropped = local_jobs.len() + jobs.len();
             slot.permits = slot.permits.saturating_sub(dropped);
-            jobs
+            slot.live_controls = slot.live_controls.saturating_sub(controls.len());
+            (jobs, controls)
         };
         let mut ended = EndQueued {
             shared: self,
@@ -797,6 +979,11 @@ impl Shared {
             let _ = run_in_context(self, &state, || drop(job));
         }
         for job in send_jobs {
+            ended.states.push(Arc::clone(&job.state));
+            let state = Arc::clone(&job.state);
+            let _ = run_in_context(self, &state, || drop(job));
+        }
+        for job in control_jobs {
             ended.states.push(Arc::clone(&job.state));
             let state = Arc::clone(&job.state);
             let _ = run_in_context(self, &state, || drop(job));
@@ -856,12 +1043,19 @@ impl Shared {
     }
 
     fn clear_or_queue(&self, reactor: usize, context: u64) {
-        if self.on_this_runtime()
-            && tls::reactor() == Some(reactor)
-            && let Ok(map) = tls::try_remove_locals(context)
-        {
-            if let Some(map) = map {
-                self.drop_locals(context, map);
+        if self.on_this_runtime() && tls::reactor() == Some(reactor) {
+            match tls::try_remove_locals(context) {
+                Ok(Some(map)) => self.drop_locals(context, map),
+                Ok(None) if !self.reactor_failed(reactor) => {
+                    for scope in self.scopes_for_context(context) {
+                        scope.context_closed();
+                    }
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    self.slot(reactor).clears.push(context);
+                    self.notify[reactor].notify_one();
+                }
             }
             return;
         }
@@ -878,6 +1072,11 @@ impl Shared {
         for id in ids {
             match tls::try_remove_locals(id) {
                 Ok(Some(map)) => self.drop_locals(id, map),
+                Ok(None) if !self.reactor_failed(reactor) => {
+                    for scope in self.scopes_for_context(id) {
+                        scope.context_closed();
+                    }
+                }
                 Ok(None) => {}
                 Err(()) => retry.push(id),
             }
@@ -946,6 +1145,11 @@ impl Shared {
 
     pub(crate) fn mark_reactor_failed(&self, reactor: usize) {
         self.failed[reactor].store(true, Ordering::Release);
+        self.reactor_failure_notifies[reactor].notify_waiters();
+        self.cv.notify_all();
+        for scope in self.scopes_for_reactor(reactor) {
+            scope.notify_reactor_failed();
+        }
     }
 
     /// Records one reactor-thread panic. A second report for the same reactor is skipped.
@@ -968,10 +1172,6 @@ impl Shared {
         self.notify[reactor].notify_one();
     }
 
-    fn reactor_failed(&self, reactor: usize) -> bool {
-        self.failed[reactor].load(Ordering::Acquire)
-    }
-
     fn any_reactor_failed(&self) -> bool {
         self.failed.iter().any(|flag| flag.load(Ordering::Acquire))
     }
@@ -982,8 +1182,16 @@ impl Shared {
         let _restore = RestoreCurrent(previous);
         let _cleanup = tls::begin_cleanup(id);
         let context_state = { self.registry().get(&id).and_then(Weak::upgrade) };
+        let reactor_failed = context_state
+            .as_ref()
+            .is_some_and(|state| self.reactor_failed(state.reactor));
         if let Some(state) = context_state {
             state.lifecycle.mark_closed();
+        }
+        if !reactor_failed {
+            for scope in self.scopes_for_context(id) {
+                scope.context_closed();
+            }
         }
         for value in map.into_values() {
             let dropped = panic::catch_unwind(AssertUnwindSafe(|| drop(value)));
@@ -1004,24 +1212,47 @@ impl Shared {
         self.push_detached(id, message);
     }
 
-    fn push_detached(&self, context_id: u64, message: String) {
+    pub(crate) fn push_detached(&self, context_id: u64, message: String) {
+        self.push_report(RuntimeReport::Panic(PanicReport {
+            context_id,
+            message,
+        }));
+    }
+
+    pub(crate) fn push_scope_report(
+        &self,
+        scope_id: u64,
+        outcome: crate::resource::CloseOutcome,
+        implicit: bool,
+    ) {
+        self.push_report(RuntimeReport::ResourceScope {
+            scope_id,
+            outcome,
+            implicit,
+        });
+    }
+
+    fn push_report(&self, report: RuntimeReport) {
         let mut state = self.lock();
-        let seq = self.next_panic.fetch_add(1, Ordering::Relaxed);
+        let seq = self.next_report.fetch_add(1, Ordering::Relaxed);
         if self.report_capacity == 0 {
-            state.dropped_reports += 1;
+            Self::count_dropped_report(&mut state, &report);
             return;
         }
-        if state.detached_panics.len() == self.report_capacity {
-            state.detached_panics.pop_front();
-            state.dropped_reports += 1;
+        if state.detached_reports.len() == self.report_capacity
+            && let Some((_, oldest)) = state.detached_reports.pop_front()
+        {
+            Self::count_dropped_report(&mut state, &oldest);
         }
-        state.detached_panics.push_back((
-            seq,
-            PanicReport {
-                context_id,
-                message,
-            },
-        ));
+        state.detached_reports.push_back((seq, report));
+    }
+
+    fn count_dropped_report(state: &mut State, report: &RuntimeReport) {
+        state.dropped_reports += 1;
+        match report {
+            RuntimeReport::Panic(_) => state.dropped_panic_reports += 1,
+            RuntimeReport::ResourceScope { .. } => state.dropped_scope_reports += 1,
+        }
     }
 }
 

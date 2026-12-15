@@ -18,8 +18,8 @@ pub struct Context {
 /// `Send` handle that enqueues work for one context id.
 #[derive(Clone)]
 pub struct ContextSend {
-    state: Arc<ContextState>,
-    shared: Arc<Shared>,
+    pub(crate) state: Arc<ContextState>,
+    pub(crate) shared: Arc<Shared>,
 }
 
 impl Context {

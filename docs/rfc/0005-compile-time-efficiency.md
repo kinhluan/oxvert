@@ -1,7 +1,7 @@
 # RFC-0005 — Compile-time Efficiency
 
 - Status: Accepted
-- Authors:
+- Authors: @kinh.luan
 - Created: 2026-12-10
 - Updated: 2026-12-10
 - Depends on: 0003

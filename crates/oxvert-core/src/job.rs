@@ -31,6 +31,14 @@ pub(crate) struct SendJob {
     pub body: SendBody,
 }
 
+/// Internal reactor control work. It occupies a context unit but bypasses the
+/// user admission capacity so close can release work when that queue is full.
+pub(crate) struct ControlJob {
+    pub task_id: u64,
+    pub state: Arc<ContextState>,
+    pub future: SendFuture,
+}
+
 pub(crate) enum SendBody {
     Future(SendFuture),
     Callback(Box<dyn FnOnce() + Send + 'static>),

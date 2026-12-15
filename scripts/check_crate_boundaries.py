@@ -22,7 +22,7 @@ FORBIDDEN_PREFIXES = (
 )
 NORMAL_KINDS = {None, "normal"}
 REQUIRED_MEMBERS = ("oxvert-core", "oxvert-eventbus", "oxvert")
-ALLOWED_TOKIO_FEATURES = {"rt", "sync"}
+ALLOWED_TOKIO_FEATURES = {"rt", "sync", "time"}
 
 
 def tokio_allowed_by_status(text):
@@ -189,7 +189,7 @@ def _tokio_feature_violations(members, nodes, by_id):
             extra = sorted(set(node.get("features") or []) - ALLOWED_TOKIO_FEATURES)
             if extra:
                 found.append(
-                    "tokio features must be a subset of rt and sync: %s" % ", ".join(extra)
+                    "tokio features must be a subset of rt, sync, and time: %s" % ", ".join(extra)
                 )
     return found
 
