@@ -1,7 +1,7 @@
 # RFC-0101 — Context Execution Semantics
 
 - Status: Accepted
-- Authors: @kinh.luan
+- Authors: @kinhluan
 - Created: 2026-12-10
 - Updated: 2026-12-10
 - Depends on: 0100

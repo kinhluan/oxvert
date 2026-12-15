@@ -1,7 +1,7 @@
 # RFC-0100 — Multi-Reactor Runtime
 
 - Status: Accepted
-- Authors: @kinh.luan
+- Authors: @kinhluan
 - Created: 2026-12-10
 - Updated: 2026-12-15 (Tokio time for reactor deadlines)
 - Depends on: 0002, 0003
