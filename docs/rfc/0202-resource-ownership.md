@@ -360,7 +360,7 @@ The change is additive except for one point. `Context`, `Runtime` and their outc
 
 ## Decisions taken during drafting
 
-The maintainer settled these questions on 2026-12-14. Acceptance of this RFC still requires a review record row.
+The maintainer settled decisions 1–6 on 2026-12-14. Decision 7 was revised on 2026-12-15 and is pending review; see "Pending correction for review" below.
 
 1. **Cancel, no drain in M1.** Owned tasks are cancelled when the sequence reaches that step. Drain and grace periods need cooperative cancellation, which is reserved for RFC-0107.
 2. **`scope_capacity` = 4096 initially, configurable.** It limits entries per scope. It is not a runtime-wide memory commitment. Per-entry memory will be measured before the default is tuned.
@@ -368,11 +368,15 @@ The maintainer settled these questions on 2026-12-14. Acceptance of this RFC sti
 4. **Shutdown should close root scopes first, under the shutdown deadline, and may return `TimedOut`.** This amends RFC-0100, so it needs its own review and approval before any implementation relies on it.
 5. **A dedicated, cloneable `CloseFailure` record in the public outcome.** Hooks may return any error, and the runtime converts it into a record.
 6. **`RuntimeError::ReentrantClose` for a hook that closes its own scope.** The call fails immediately. `WrongContext` is not reused, because the hook is on the correct context and the failure is re-entry.
-7. **The cross-thread completion signal is chosen at implementation.** It must retain the final outcome. No new dependency is added. `tokio::sync::watch` is the preferred carrier because the `sync` feature already includes it and a late waiter reads the stored value. A bare `Notify` is not sufficient on its own.
+7. **Use `tokio::sync::Notify` with a stored final outcome for cross-thread completion.** The stored outcome is the source of truth; `Notify` only wakes waiters. A waiter checks for an outcome before awaiting and checks again after every wake, so completion before a waiter starts cannot be lost. No new dependency is added.
 
 ## Unresolved questions
 
-- **Which primitive carries the cross-thread completion signal.** `tokio::sync::watch` is preferred. The choice stays open until implementation, provided the signal retains the final outcome and adds no dependency.
+None, once the revised decision 7 is reviewed.
+
+## Pending correction for review
+
+The existing review rows cover decision 7 as it stood at `dd2cc2edc74a129676dd8ffeb17fdc8be46206d7`: the completion signal was chosen at implementation, `tokio::sync::watch` was preferred, and a bare `Notify` was not sufficient on its own. This revision specifies `tokio::sync::Notify` together with a stored final outcome, where the stored outcome is the source of truth and `Notify` only wakes waiters. The existing rows do not approve this correction; a review must identify the commit containing it.
 
 ## Review record
 
