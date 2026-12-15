@@ -186,11 +186,17 @@ def _tokio_feature_violations(members, nodes, by_id):
                 continue
             seen.add(pkg_id)
             node = nodes.get(pkg_id) or {}
-            extra = sorted(set(node.get("features") or []) - ALLOWED_TOKIO_FEATURES)
+            enabled = set(node.get("features") or [])
+            extra = sorted(enabled - ALLOWED_TOKIO_FEATURES)
             if extra:
                 found.append(
                     "tokio features must be a subset of rt, sync, and time: %s" % ", ".join(extra)
                 )
+            # RFC-0100 needs all three: rt and sync for the reactor and
+            # admission, time for deadline sleeps on a current-thread reactor.
+            missing = sorted(ALLOWED_TOKIO_FEATURES - enabled)
+            if missing:
+                found.append("tokio must enable rt, sync, and time; missing: %s" % ", ".join(missing))
     return found
 
 

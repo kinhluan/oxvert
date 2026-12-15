@@ -9,7 +9,7 @@ Read in this order when the pages overlap. The rule under each row says which fi
 | [vision.md](vision.md) | Why OxVert exists | An RFC wins |
 | [oxvert-concept.md](oxvert-concept.md) | Planning notes the other narrative pages were split from. It repeats vision, architecture, and roadmap | The more specific page wins. This file does not override an RFC or the version pin |
 | [architecture.md](architecture.md) | Current implementation, ownership, execution flow, and known limits | RFC-0003 wins when it is more specific. A Draft RFC is still a proposal, not an accepted decision |
-| [roadmap.md](roadmap.md) | Milestone order and the M0 gate | The gate checkboxes on that page are the status of the gate |
+| [roadmap.md](roadmap.md) | Milestone order, the M0 start gate, and M0 acceptance status | The checkboxes on that page are the status of each list. The start gate is not acceptance |
 | [upstream/vertx-pin.md](upstream/vertx-pin.md) | The only version source: tags, commits, license, paths | This file wins over the concept, the roadmap, and any RFC that restates a tag or commit |
 | [upstream/m0-contracts.md](upstream/m0-contracts.md) | Observed Vert.x behavior for M0. The OxVert column is undecided | This file wins over the concept on what the pin does. An RFC may propose a divergence. It does not rewrite the observation |
 | [upstream/m1-resource-ownership.md](upstream/m1-resource-ownership.md) | Observed Vert.x close and ownership behavior for M1 (CloseFuture, CloseSequence) | Evidence for RFC-0202. It does not choose OxVert behavior |

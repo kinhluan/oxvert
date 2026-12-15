@@ -108,7 +108,7 @@ No. It borrows the Vert.x execution model (event loops, contexts, and later vert
 Tokio is the engine underneath. OxVert adds the application layer: contexts that stay on one thread, bounded admission, isolated panics, and an owned lifecycle with shutdown deadlines.
 
 **Is it production-ready?**
-No. It is at milestone M0. APIs will change.
+No. The M0 runtime and context code is in place, and M1 (ResourceScope first) is in progress. M0 is not yet accepted: it still needs stable startup, dispatch, and build baselines. APIs will change.
 
 ## Documentation
 

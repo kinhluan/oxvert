@@ -1,6 +1,6 @@
 # OxVert Roadmap
 
-**Status:** Foundation RFCs accepted. Reactor and context are in `oxvert-core`.
+**Status:** M0 code is in place and M1 is in progress; M0 is not yet accepted. See [M0 acceptance status](#m0-acceptance-status).
 
 Derived from [oxvert-concept.md](oxvert-concept.md) sections 6, 7, 8, and 10. Version labels are indicative. The week sequence is a planning estimate, not a commitment.
 
@@ -70,9 +70,9 @@ TCP, HTTP, a Vert.x bridge, a distributed bus, and production hardening are late
 | Performance | RFC-0600 is Accepted. It defines the measurement method and the M0 harness. The first record (2026-12-13, macOS M1) gives an idle RSS/CPU baseline; startup and dispatch were unstable across runs |
 | Build system | Cargo owns the lockfile and stays the compatibility build. Bazel tests the workspace beside Cargo. Remote cache, remote execution, and a measured compilation baseline are later |
 
-## M0 gate
+## M0 start gate
 
-M0 code starts after all of the following are true. They are true:
+This gate allowed M0 code to start. It is not M0 acceptance; see [M0 acceptance status](#m0-acceptance-status). M0 code starts after all of the following are true. They are true:
 
 - [x] `docs/upstream/vertx-pin.md` names a verified tag and commit
 - [x] RFC-0000, RFC-0001, RFC-0003, and RFC-0005 are Accepted, and each review record matches that status
@@ -87,15 +87,23 @@ M0 acceptance includes reproducible startup-to-ready, idle RSS, idle CPU, and si
 
 Reserved RFC-0613 covers runtime resource budgets; RFC-0614 covers initialization and optional build-time preparation. Neither adds a prerequisite for starting M0.
 
-## Next plan
+## M0 acceptance status
 
-The next plan is `M0 reactor and context`. A reviewer has accepted these contracts. The plan may add code under `crates/oxvert-core` for:
+Checked against the M0 acceptance checklist in [concept section 7](oxvert-concept.md#7-milestones-and-delivery-plan), the resource efficiency validation above, and the deferred contracts listed under the initial RFC batch.
 
-- assigning a context to one reactor for the life of that context
-- the serialization unit: one outermost poll or synchronous callback dispatched by the reactor. An inline callback stays inside that unit. `.await` suspends only when the operand returns `Poll::Pending`
-- a context id distinct from the reactor id, with current-context setup and restore at that outermost boundary, and local access only while that id is current
-- admission permits, FIFO handoff into `spawn_local`, and Tokio poll order, as RFC-0100 specifies
-- shutdown that rejects new work. The owner lives on the creating thread. A task holds a submit handle and cannot shutdown, join, or drop the owner. A timeout means the owner stopped waiting. The runtime still owns the reactor thread until that thread drops remaining work and exits. Dropping the owner requests that stop, then joins from the creating thread, including when shutdown was never called and a submit handle is still alive. It does not detach the thread. A poll or task `Drop` that does not return is not reported as stopped
-- panic behavior: when unwind is enabled, the panicked task is retired, its permit returns, and the current context is restored. Abort ends the process
+- [x] Configured reactor count, clean initialization and rollback (RFC-0100)
+- [x] Stable context-to-reactor affinity, context-local isolation, serialization unit and async interleaving contract (RFC-0101)
+- [x] Cross-context dispatch and same-context re-entry tests
+- [x] Panic behavior tested under unwind; abort policy stated (RFC-0100)
+- [x] Bounded admission; no silent unbounded growth (RFC-0100)
+- [x] Graceful shutdown, rejection of new work, no orphan reactor threads (RFC-0100)
+- [x] Idle RSS and idle CPU baseline ([2026-12-13 macOS M1](benchmarks/results/2026-12-13-m0-runtime-macos-m1.md))
+- [ ] Reproducible startup-to-ready, process cold start, and context-dispatch baselines. The macOS record is unstable across runs; RFC-0600 needs a Linux machine with CPU pinning and a fixed frequency governor
+- [ ] Reproducible clean and incremental build baseline. Not measured; RFC-0600 defines a runtime method only, so a build method is needed first
+- [ ] Maintainer decision that 0006, 0007, 0103, and 0109 are settled for M0. The [coverage note](reviews/2026-12-15-m0-deferred-contracts-coverage.md) maps each to the accepted RFC sections that cover it and lists the gaps, none of which is needed for M0
 
-That plan adds Tokio with the features RFC-0100 names explicitly, and it adds tests for the M0 checklist in concept section 7. That code is now in `oxvert-core`. The RFC status lines stay Accepted. RFC-0600 is Accepted. The first record gives an idle baseline; startup and dispatch timings still need a stable environment.
+M0 is accepted when every item is checked on a commit with green CI. No numerical budget is part of acceptance.
+
+## Current work
+
+M0 runtime and context code is in `oxvert-core`, as RFC-0100 and RFC-0101 specify. M1 has started: RFC-0202 (ResourceScope) is Accepted and implemented in `oxvert-core`; its move to Implemented waits for a review of the revised decision 7 and an RFC-0000 rule for recording Implemented. Whether runtime shutdown closes root scopes is discussed in [RFD-0001](rfd/0001-runtime-shutdown-and-root-scope.md). RFC-0200 (Verticle Model) and RFC-0201 (Deployment Engine) are not written yet.
