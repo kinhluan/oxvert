@@ -360,7 +360,7 @@ The change is additive except for one point. `Context`, `Runtime` and their outc
 
 ## Decisions taken during drafting
 
-The maintainer settled these decisions during drafting and in the follow-up recorded on 2026-12-15.
+The maintainer settled decisions 1–6 on 2026-12-14. Decision 7 was revised on 2026-12-15 and is pending review; see "Pending correction for review" below.
 
 1. **Cancel, no drain in M1.** Owned tasks are cancelled when the sequence reaches that step. Drain and grace periods need cooperative cancellation, which is reserved for RFC-0107.
 2. **`scope_capacity` = 4096 initially, configurable.** It limits entries per scope. It is not a runtime-wide memory commitment. Per-entry memory will be measured before the default is tuned.
@@ -372,7 +372,11 @@ The maintainer settled these decisions during drafting and in the follow-up reco
 
 ## Unresolved questions
 
-None. The cross-thread completion signal is settled by decision 7 above.
+None, once the revised decision 7 is reviewed.
+
+## Pending correction for review
+
+The existing review rows cover decision 7 as it stood at `dd2cc2edc74a129676dd8ffeb17fdc8be46206d7`: the completion signal was chosen at implementation, `tokio::sync::watch` was preferred, and a bare `Notify` was not sufficient on its own. This revision specifies `tokio::sync::Notify` together with a stored final outcome, where the stored outcome is the source of truth and `Notify` only wakes waiters. The existing rows do not approve this correction; a review must identify the commit containing it.
 
 ## Review record
 
