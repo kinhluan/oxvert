@@ -777,7 +777,9 @@ impl Shared {
         if self.on_reactor_thread() {
             return Err(RuntimeError::OnReactor);
         }
-        let deadline_at = Instant::now() + deadline;
+        // A deadline past the end of `Instant` has no representable instant.
+        // Treat it as no deadline, as `ResourceScope::close` does.
+        let deadline_at = Instant::now().checked_add(deadline);
         {
             let state = self.lock();
             if state.alive == 0 {
@@ -795,6 +797,14 @@ impl Shared {
                 drop(state);
                 return self.stopped();
             }
+            let Some(deadline_at) = deadline_at else {
+                let state = self.wait(state);
+                if state.alive == 0 {
+                    drop(state);
+                    return self.stopped();
+                }
+                continue;
+            };
             let now = Instant::now();
             if now >= deadline_at {
                 self.grace.store(true, Ordering::Release);

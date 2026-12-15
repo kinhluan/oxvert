@@ -49,7 +49,7 @@ The compatibility classification of each choice is a row in RFC-0002. This RFC d
 
 ## Proposed design
 
-The following is the accepted design, with the Tokio `time` feature correction pending review as recorded below.
+The following is the accepted design. The Tokio `time` feature correction is accepted in the review record below.
 
 ### Reactors
 
@@ -161,7 +161,7 @@ When the process is built with `panic = "abort"`, the process aborts. No later t
 
 Deployment rollback, orphan undeploy, and `deployment.cleanup` stay evidence in the upstream note. They are not M0 runtime behavior.
 
-Next step: request review under RFC-0000. The proposal is already written from the upstream notes. Review is the remaining step.
+This design is Accepted. The review record below lists each reviewed revision.
 
 ## Public API and examples
 
@@ -257,11 +257,15 @@ There is no released runtime to migrate. Relation to the pin is RFC-0002.
 
 ## Unresolved questions
 
-- The default reactor count.
-- The queue capacity.
+- The default reactor count. The implementation uses 1 provisionally; see "Pending correction for review".
+- The queue capacity. The implementation uses 32 provisionally; see "Pending correction for review".
 - Whether a later API has a default deadline, and what a caller must be able to express.
 - Inline re-entry of the current context id is proposed in RFC-0101.
 - The MSRV.
+
+## Pending correction for review
+
+The accepted text lists the default reactor count and the queue capacity as unresolved, and makes choosing them a non-goal. The implementation nevertheless has defaults: `Builder::new()` builds one reactor with an admission capacity of 32 permits per reactor. Both are configurable through `Builder::reactors` and `Builder::capacity`. This revision records those values as provisional defaults of the implementation, not as tuned or recommended values. A later measured revision may change them. The existing review rows do not approve this correction; a review must identify the commit containing it.
 
 ## Review record
 

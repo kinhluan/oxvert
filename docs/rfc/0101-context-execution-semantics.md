@@ -10,7 +10,7 @@
 
 ## Summary
 
-This RFC proposes the serialization unit of a context, when a poll returns to the reactor, which context id may touch local state, and how a same-context reply avoids waiting inside the sender's poll. It is a Draft proposal. It does not accept that design.
+This RFC proposes the serialization unit of a context, when a poll returns to the reactor, which context id may touch local state, and how a same-context reply avoids waiting inside the sender's poll. The design is Accepted; the review record below lists each reviewed revision.
 
 ## Motivation
 
@@ -109,7 +109,7 @@ Inline `execute` of the current context runs inside the current poll, before tha
 
 These names are proposal labels. They are not a committed signature.
 
-Next step: request review under RFC-0000. The proposal is already written from the upstream notes. Review is the remaining step.
+This design is Accepted. The review record below lists each reviewed revision.
 
 ## Public API and examples
 

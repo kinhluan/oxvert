@@ -975,6 +975,29 @@ fn shutdown_before_deadline_returns_stopped() {
 }
 
 #[test]
+fn shutdown_with_unrepresentable_deadline_waits_without_panicking() {
+    // `Instant::now() + Duration::MAX` overflows. A deadline past the end of
+    // `Instant` means no deadline, as for `ResourceScope::close`.
+    let runtime = auto(1, 4);
+    let context = runtime.create_context();
+    let done = Arc::new(AtomicBool::new(false));
+    context
+        .spawn({
+            let done = Arc::clone(&done);
+            async move {
+                done.store(true, Ordering::SeqCst);
+            }
+        })
+        .unwrap();
+    wait_flag(&done);
+    assert_eq!(
+        runtime.shutdown(Duration::MAX).unwrap(),
+        ShutdownOutcome::Stopped
+    );
+    assert_eq!(runtime.reactors_alive(), 0);
+}
+
+#[test]
 fn failed_startup_leaves_no_reactor_thread() {
     let Err(error) = Builder::new().reactors(2).fail_reactor(1).build() else {
         panic!("startup should fail");
