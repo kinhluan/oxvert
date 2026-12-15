@@ -321,6 +321,11 @@ impl Runtime {
         ResourceScope::new_root(self.create_context(), self.shared.scope_capacity())
     }
 
+    /// Requests stop and waits up to `deadline` for every reactor thread to exit.
+    ///
+    /// `TimedOut` means only that this caller stopped waiting; the runtime still
+    /// owns the reactor threads. A `deadline` too large to add to the current
+    /// `Instant` is treated as no deadline. This call blocks the current thread.
     pub fn shutdown(&self, deadline: Duration) -> Result<ShutdownOutcome, RuntimeError> {
         self.shared.shutdown(deadline)
     }
@@ -404,6 +409,14 @@ impl Runtime {
     }
 }
 
+/// Dropping the owner requests stop, then joins every reactor thread from the
+/// creating thread.
+///
+/// The join is synchronous and has no deadline: it blocks the current thread
+/// until each reactor has dropped its remaining work and exited. `shutdown`
+/// blocks the same way, up to its deadline. Because `Runtime` is `!Send`, it is
+/// dropped on the thread that created it: create it on a thread that does not
+/// drive another executor's tasks, not inside an async task of another runtime.
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.shared.drop_owner();
