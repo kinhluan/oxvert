@@ -374,17 +374,16 @@ The maintainer settled these questions on 2026-12-14. Acceptance of this RFC sti
 
 - **Which primitive carries the cross-thread completion signal.** `tokio::sync::watch` is preferred. The choice stays open until implementation, provided the signal retains the final outcome and adds no dependency.
 
-## Pending correction for review
-
-The existing review row covers the earlier rule that reactor failure during close returns `TimedOut`. This revision changes that result to `RuntimeError::Failed`: `TimedOut` means cleanup may continue and a later close may observe its result, while a failed reactor cannot finish cleanup. The scope has no final outcome after reactor failure. The existing acceptance row does not approve this correction; a review must identify the commit containing it.
-
 ## Review record
 
 | Date | Reviewer | Decision | Reviewed commit | PR / issue |
 |---|---|---|---|---|
 | 2026-12-14 | kinhluan | Accepted | 67ea92fec9f3745046f38f58c9c65482d311a992 | https://github.com/kinhluan/oxvert/pull/13 |
+| 2026-12-15 | kinhluan | Accepted | dd2cc2edc74a129676dd8ffeb17fdc8be46206d7 | https://github.com/kinhluan/oxvert/issues/17 |
 
 Decision: the maintainer explicitly instructed Claude to record acceptance under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the agent's technical review is not the decision. The written review is [2026-12-14 resource ownership review](../reviews/2026-12-14-resource-ownership-review.md), and its three conditions apply at implementation review. Acceptance does not accept the proposed RFC-0100 shutdown amendment, which needs its own review record. This recording change does not alter normative text.
+
+Latest decision: the maintainer instructed Codex to record acceptance of the reactor-failure outcome correction under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the technical review is [2026-12-15 RFC-0202 close outcome correction review](../reviews/2026-12-15-rfc-0202-close-outcome-correction-review.md). This decision covers commit `dd2cc2e`, which clarifies that a completed close sequence has a final outcome while reactor failure before completion returns `RuntimeError::Failed` and leaves no final outcome. It does not mark RFC-0202 Implemented and does not accept the separate RFC-0100 shutdown amendment. This recording change does not alter normative text.
 
 ## References
 
