@@ -263,10 +263,6 @@ There is no released runtime to migrate. Relation to the pin is RFC-0002.
 - Inline re-entry of the current context id is proposed in RFC-0101.
 - The MSRV.
 
-## Pending correction for review
-
-The existing review rows cover the Tokio feature set `rt` and `sync` only. This revision proposes adding `time` because deadline-driven scope cleanup must wake the current-thread reactor without blocking it. `full`, `macros`, `net`, and other features remain forbidden. The Accepted status and prior review rows do not record approval of this correction; a review must identify the commit containing it before this feature extension is treated as accepted.
-
 ## Review record
 
 Technical follow-up: [2026-12-10 agent review](../reviews/2026-12-10-m0-proposal-review.md). This is supporting evidence, not an acceptance decision.
@@ -276,6 +272,7 @@ Technical follow-up: [2026-12-10 agent review](../reviews/2026-12-10-m0-proposal
 | 2026-12-10 | kinhluan | Accepted | 1a67932ea517dc4a91a684b4e9c79217f4a5ab69 | https://github.com/kinhluan/oxvert/pull/1 |
 | 2026-12-10 | kinhluan | Accepted | 5951e4c48d8ffc759a96aa1f1b9516f412a21da8 | https://github.com/kinhluan/oxvert/issues/2 |
 | 2026-12-10 | kinhluan | Accepted | 0ca2738f622e71cacbc5402fc934b1739c0aad82 | https://github.com/kinhluan/oxvert/issues/4 |
+| 2026-12-15 | kinhluan | Accepted | f6f3a68ee2490b466edea26795fe1e6e37f2b252 | https://github.com/kinhluan/oxvert/pull/15 |
 
 The `1a67932ea517dc4a91a684b4e9c79217f4a5ab69` row records that commit only. Normative edits after that commit are not covered by that row. The latest row records the review of commit `5951e4c48d8ffc759a96aa1f1b9516f412a21da8`. The written review is [2026-12-10 LocalSet scheduling review](../reviews/2026-12-10-localset-scheduling-review.md). That review is not the decision.
 
@@ -283,6 +280,8 @@ The `1a67932ea517dc4a91a684b4e9c79217f4a5ab69` row records that commit only. Nor
 Latest decision: the maintainer explicitly instructed Codex to record acceptance and commit/push this revision under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the agent's technical review is not the decision. Dependency order for this acceptance is RFC-0100, then RFC-0101; their other dependencies are already Accepted.
 
 The accepted revision is `0ca2738f622e71cacbc5402fc934b1739c0aad82`. The [lifecycle correction technical review](../reviews/2026-12-10-lifecycle-correction-review.md) covers the implementation and API changes. The maintainer accepts the explicit relaxation from indefinite retention of every panic report to an entry-bounded queue with oldest-entry eviction and an observable dropped-report counter, as well as orphan-local cleanup, atomic close/admit, local destructor context, and StoppedWithFailures. Earlier acceptance rows cover only their own revisions. This recording change does not alter normative text.
+
+Latest decision: the maintainer instructed Grok to record acceptance of the Tokio `time` feature under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the technical review is [2026-12-15 Tokio time and reactor-failure review](../reviews/2026-12-15-tokio-time-and-reactor-failure-review.md). This decision covers commit `f6f3a68` as merged in PR #15. The runtime feature set is `rt`, `sync`, and `time`. `time` supplies `sleep_until` so a current-thread reactor can wake at a deadline without blocking its thread. `full`, `macros`, `net`, and every other Tokio feature stay forbidden. Earlier rows cover only `rt` and `sync`. This row does not accept a shutdown change that closes root scopes, and it does not mark any RFC Implemented. This recording change does not alter normative text.
 
 ## References
 

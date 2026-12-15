@@ -250,20 +250,19 @@ There is no previous OxVert baseline to migrate. Existing "not measured" cells s
 - The product's default reactor count and queue capacity. The M0 series does not wait for them. It records one reactor.
 - The CI machine's CPU, memory, and whether it is shared. A CI record cannot be compared with a laptop record until both records exist and match the comparison rules.
 
-## Pending correction for review
-
-The accepted review rows predate the Tokio `time` feature used for runtime deadlines. This revision updates the library feature statement to match the proposed RFC-0100 correction. The benchmark harness adds no Tokio feature of its own. A review of the same commit should cover this alignment.
-
 ## Review record
 
 | Date | Reviewer | Decision | Reviewed commit | PR / issue |
 |---|---|---|---|---|
 | 2026-12-13 | kinhluan | Accepted | a1680b450f6f5f60dfac2c4779b1230620bff665 | https://github.com/kinhluan/oxvert/pull/6 |
 | 2026-12-13 | kinhluan | Accepted | f402b7962e31a92e9af0e4c3da6fa962afb4fbb9 | https://github.com/kinhluan/oxvert/pull/10 |
+| 2026-12-15 | kinhluan | Accepted | f6f3a68ee2490b466edea26795fe1e6e37f2b252 | https://github.com/kinhluan/oxvert/pull/15 |
 
 Decision: the maintainer explicitly instructed Claude to record acceptance under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the agent's technical review is not the decision. The written review is [2026-12-13 benchmark methodology review](../reviews/2026-12-13-benchmark-methodology-review.md). Acceptance covers the method and the harness at the reviewed commit. It accepts no result, no budget, and no CI gate. This recording change does not alter normative text.
 
 Latest decision: the maintainer explicitly instructed Claude to record acceptance of the timing-stability amendment under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`. The written review is [2026-12-13 timing-stability review](../reviews/2026-12-13-benchmark-timing-stability-review.md). The amendment adds the three-run protocol, the 1.20 run-median ratio for timing metrics, the pinned-machine requirement for a timing baseline, and the per-run load, power and pinning fields. The earlier row covers only its own revision. This recording change does not alter normative text.
+
+Latest decision: the maintainer instructed Grok to record acceptance of the library feature alignment under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the technical review is the same [2026-12-15 Tokio time and reactor-failure review](../reviews/2026-12-15-tokio-time-and-reactor-failure-review.md). This row names the same commit and pull request as the RFC-0100 `time` row, `f6f3a68` in PR #15. The library uses Tokio `rt`, `sync`, and `time`. The harness adds no Tokio feature. This row accepts no result, no budget, and no CI gate. This recording change does not alter normative text.
 
 ## References
 
