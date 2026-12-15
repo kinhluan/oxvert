@@ -526,13 +526,18 @@ impl ScopeState {
 
     /// Skips hooks, cancels tasks and closes children of a scope whose context
     /// can no longer run its cleanup. Finishes only when no accepted
-    /// registration is still publishing; the last publisher calls this again.
+    /// registration was still publishing before the entries were taken.
     fn sweep_after_context_close(self: &Arc<Self>) {
         let _sweep = self.sweep.lock().unwrap_or_else(|err| err.into_inner());
         if self.final_outcome().is_some() {
             return;
         }
         self.force();
+        // Read before taking entries. A publisher pushes its entry before it
+        // ends publication, so a zero read here means every accepted entry is
+        // already in the table that is taken next. A non-zero read leaves the
+        // finish to the last publisher, which calls this sweep again.
+        let publishing = self.lifecycle.has_pending();
         let (hooks, tasks, children) = {
             let mut entries = self.entries.lock().unwrap_or_else(|err| err.into_inner());
             (
@@ -563,7 +568,7 @@ impl ScopeState {
             }
             self.lifecycle.release_entry();
         }
-        if !self.lifecycle.has_pending() {
+        if !publishing {
             self.finish();
         }
     }
