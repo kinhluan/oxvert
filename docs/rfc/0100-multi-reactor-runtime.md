@@ -61,7 +61,7 @@ The runtime enables Tokio features `rt`, `sync`, and `time`. The `time` feature 
 
 - A context created on a reactor is bound to that reactor.
 - A context created off a reactor is bound by round-robin across the configured reactors.
-- *(Pending correction.)* An internal entry point, `create_deployment_context`, binds a new context by round-robin even when called on a reactor. Only the deployment manager (RFC-0201) uses it. The public `create_context` keeps the two rules above. M1 adds no public assignment option.
+- An internal entry point, `create_deployment_context`, binds a new context by round-robin even when called on a reactor. Only the deployment manager (RFC-0201) uses it. The public `create_context` keeps the two rules above. M1 adds no public assignment option.
 - The binding lasts until the context is dropped. The context does not migrate.
 
 Round-robin is a deliberate divergence from `stickyEventLoop()`. Alternatives remain listed below so a review can choose a different rule.
@@ -258,8 +258,8 @@ There is no released runtime to migrate. Relation to the pin is RFC-0002.
 
 ## Unresolved questions
 
-- The default reactor count. The implementation uses 1 provisionally; see "Pending correction for review".
-- The queue capacity. The implementation uses 32 provisionally; see "Pending correction for review".
+- The tuned default reactor count. The provisional default is 1, configurable through `Builder::reactors`.
+- The tuned queue capacity. The provisional default is 32 permits per reactor, configurable through `Builder::capacity`.
 - Whether a later API has a default deadline, and what a caller must be able to express.
 - Inline re-entry of the current context id is proposed in RFC-0101.
 - The MSRV.
