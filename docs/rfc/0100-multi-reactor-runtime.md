@@ -61,6 +61,7 @@ The runtime enables Tokio features `rt`, `sync`, and `time`. The `time` feature 
 
 - A context created on a reactor is bound to that reactor.
 - A context created off a reactor is bound by round-robin across the configured reactors.
+- *(Pending correction.)* An internal entry point, `create_deployment_context`, binds a new context by round-robin even when called on a reactor. Only the deployment manager (RFC-0201) uses it. The public `create_context` keeps the two rules above. M1 adds no public assignment option.
 - The binding lasts until the context is dropped. The context does not migrate.
 
 Round-robin is a deliberate divergence from `stickyEventLoop()`. Alternatives remain listed below so a review can choose a different rule.
@@ -266,6 +267,8 @@ There is no released runtime to migrate. Relation to the pin is RFC-0002.
 ## Pending correction for review
 
 The accepted text lists the default reactor count and the queue capacity as unresolved, and makes choosing them a non-goal. The implementation nevertheless has defaults: `Builder::new()` builds one reactor with an admission capacity of 32 permits per reactor. Both are configurable through `Builder::reactors` and `Builder::capacity`. This revision records those values as provisional defaults of the implementation, not as tuned or recommended values. A later measured revision may change them. The existing review rows do not approve this correction; a review must identify the commit containing it.
+
+A second correction adds the internal entry point `create_deployment_context` under Assignment. The accepted rule binds a context created on a reactor to that reactor. Applied to deployments, it would put every child deployed from inside a Verticle on its parent's reactor, so the Verticles of one tree could never run in parallel. Draft RFC-0201 needs round-robin for deployment contexts, as the pinned Vert.x takes `next()` from its event-loop group. The implementation already has the round-robin path for off-reactor creation (`Shared::open_context(None)` in `schedule.rs`). The public assignment rules do not change. The existing review rows do not approve this correction either; a review must identify the commit containing it.
 
 ## Review record
 
