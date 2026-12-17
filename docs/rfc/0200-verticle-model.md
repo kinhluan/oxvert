@@ -58,7 +58,7 @@ The deployment factory or closure must be transferable to the reactor. It constr
 
 The Verticle receives a context and scope view for its whole lifetime. Work it starts must use that scope's registration APIs.
 
-This depends on `ResourceScope::spawn_local` and `ResourceScope::on_close_local`, which RFC-0202 proposes as a pending correction. The accepted RFC-0202 text and the current implementation offer only `Send` registration, which cannot own `!Send` Verticle work. This RFC cannot be accepted before that correction is. The runtime does not infer ownership of detached work started through an unrelated executor. Configuration is supplied to or captured by the factory for this milestone; a general configuration model belongs to RFC-0205.
+This depends on `ResourceScope::spawn_local` and `ResourceScope::on_close_local`, which RFC-0202 accepted on 2026-12-17 (issue #28) and which are not implemented yet. This RFC's implementation waits for them.
 
 ### Lifecycle
 

@@ -61,7 +61,7 @@ The runtime enables Tokio features `rt`, `sync`, and `time`. The `time` feature 
 
 - A context created on a reactor is bound to that reactor.
 - A context created off a reactor is bound by round-robin across the configured reactors.
-- *(Pending correction.)* An internal entry point, `create_deployment_context`, binds a new context by round-robin even when called on a reactor. Only the deployment manager (RFC-0201) uses it. The public `create_context` keeps the two rules above. M1 adds no public assignment option.
+- An internal entry point, `create_deployment_context`, binds a new context by round-robin even when called on a reactor. Only the deployment manager (RFC-0201) uses it. The public `create_context` keeps the two rules above. M1 adds no public assignment option.
 - The binding lasts until the context is dropped. The context does not migrate.
 
 Round-robin is a deliberate divergence from `stickyEventLoop()`. Alternatives remain listed below so a review can choose a different rule.
@@ -258,17 +258,11 @@ There is no released runtime to migrate. Relation to the pin is RFC-0002.
 
 ## Unresolved questions
 
-- The default reactor count. The implementation uses 1 provisionally; see "Pending correction for review".
-- The queue capacity. The implementation uses 32 provisionally; see "Pending correction for review".
+- The tuned default reactor count. The provisional default is 1, configurable through `Builder::reactors`.
+- The tuned queue capacity. The provisional default is 32 permits per reactor, configurable through `Builder::capacity`.
 - Whether a later API has a default deadline, and what a caller must be able to express.
 - Inline re-entry of the current context id is proposed in RFC-0101.
 - The MSRV.
-
-## Pending correction for review
-
-The accepted text lists the default reactor count and the queue capacity as unresolved, and makes choosing them a non-goal. The implementation nevertheless has defaults: `Builder::new()` builds one reactor with an admission capacity of 32 permits per reactor. Both are configurable through `Builder::reactors` and `Builder::capacity`. This revision records those values as provisional defaults of the implementation, not as tuned or recommended values. A later measured revision may change them. The existing review rows do not approve this correction; a review must identify the commit containing it.
-
-A second correction adds the internal entry point `create_deployment_context` under Assignment. The accepted rule binds a context created on a reactor to that reactor. Applied to deployments, it would put every child deployed from inside a Verticle on its parent's reactor, so the Verticles of one tree could never run in parallel. Draft RFC-0201 needs round-robin for deployment contexts, as the pinned Vert.x takes `next()` from its event-loop group. The implementation already has the round-robin path for off-reactor creation (`Shared::open_context(None)` in `schedule.rs`). The public assignment rules do not change. The existing review rows do not approve this correction either; a review must identify the commit containing it.
 
 ## Review record
 
@@ -280,6 +274,7 @@ Technical follow-up: [2026-12-10 agent review](../reviews/2026-12-10-m0-proposal
 | 2026-12-10 | kinhluan | Accepted | 5951e4c48d8ffc759a96aa1f1b9516f412a21da8 | https://github.com/kinhluan/oxvert/issues/2 |
 | 2026-12-10 | kinhluan | Accepted | 0ca2738f622e71cacbc5402fc934b1739c0aad82 | https://github.com/kinhluan/oxvert/issues/4 |
 | 2026-12-15 | kinhluan | Accepted | f6f3a68ee2490b466edea26795fe1e6e37f2b252 | https://github.com/kinhluan/oxvert/pull/15 |
+| 2026-12-17 | kinhluan | Accepted | cbfd6bd03675ea3b18519635af067d64931bdb5c | https://github.com/kinhluan/oxvert/issues/28 |
 
 The `1a67932ea517dc4a91a684b4e9c79217f4a5ab69` row records that commit only. Normative edits after that commit are not covered by that row. The latest row records the review of commit `5951e4c48d8ffc759a96aa1f1b9516f412a21da8`. The written review is [2026-12-10 LocalSet scheduling review](../reviews/2026-12-10-localset-scheduling-review.md). That review is not the decision.
 
@@ -289,6 +284,8 @@ Latest decision: the maintainer explicitly instructed Codex to record acceptance
 The accepted revision is `0ca2738f622e71cacbc5402fc934b1739c0aad82`. The [lifecycle correction technical review](../reviews/2026-12-10-lifecycle-correction-review.md) covers the implementation and API changes. The maintainer accepts the explicit relaxation from indefinite retention of every panic report to an entry-bounded queue with oldest-entry eviction and an observable dropped-report counter, as well as orphan-local cleanup, atomic close/admit, local destructor context, and StoppedWithFailures. Earlier acceptance rows cover only their own revisions. This recording change does not alter normative text.
 
 Latest decision: the maintainer instructed Grok to record acceptance of the Tokio `time` feature under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the technical review is [2026-12-15 Tokio time and reactor-failure review](../reviews/2026-12-15-tokio-time-and-reactor-failure-review.md). This decision covers commit `f6f3a68` as merged in PR #15. The runtime feature set is `rt`, `sync`, and `time`. `time` supplies `sleep_until` so a current-thread reactor can wake at a deadline without blocking its thread. `full`, `macros`, `net`, and every other Tokio feature stay forbidden. Earlier rows cover only `rt` and `sync`. This row does not accept a shutdown change that closes root scopes, and it does not mark any RFC Implemented. This recording change does not alter normative text.
+
+Latest decision: the maintainer agreed on 2026-12-17 to the provisional defaults (1 reactor, 32 admission permits per reactor, both configurable and not tuned) and to the internal `create_deployment_context` entry point with round-robin assignment, and instructed Claude to record acceptance under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the technical review is [2026-12-17 RFC-0100 and RFC-0202 corrections review](../reviews/2026-12-17-rfc-0100-0202-corrections-review.md). This row covers commit `cbfd6bd`. `create_deployment_context` is not implemented yet. The public assignment rules are unchanged. This row is recorded in the same commit and with the same reviewed commit and issue as the RFC-0202 row, as RFC-0000 allows for a chain. This recording change does not alter normative text.
 
 ## References
 
