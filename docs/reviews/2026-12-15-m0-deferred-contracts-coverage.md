@@ -2,10 +2,6 @@
 
 Reviewer: Claude (agent). This note is technical evidence. It is not a maintainer decision and does not change any RFC status.
 
-## Maintainer decision
-
-On 2026-12-17, `kinhluan` accepted the coverage described below as sufficient for M0. This resolves the [deferred contracts checklist item](../roadmap.md#m0-acceptance-status). The remaining gaps stay with RFC-0006, RFC-0007, RFC-0103, and RFC-0109 for later work. This decision changes no RFC status.
-
 ## Question
 
 [roadmap.md](../roadmap.md) and the [RFC index](../rfc/README.md) say: "Before M0 acceptance, also resolve 0006, 0007, 0103, and 0109. They can start as sections in the runtime and context RFCs." None of those four RFC files exists. This note checks whether the accepted RFCs and the code already settle the parts M0 needs, so that the maintainer can decide whether each item is resolved for M0 or needs its own RFC first.
