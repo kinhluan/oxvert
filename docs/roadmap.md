@@ -35,7 +35,7 @@ Numbered ranges are reserved planning identifiers. Avoid writing every RFC upfro
 | 7 | 0101 Context Execution Semantics | 0100 | Affinity, serialization, and interleaving contract |
 | 8 | 0600 Benchmark Methodology | 0005, 0100, 0101 | Reproducible baseline methodology |
 
-Before M0 acceptance, also resolve the minimum error, safety, scheduling, and shutdown contracts (0006, 0007, 0103, 0109). They can start as sections inside the runtime and context RFCs. The [coverage note](reviews/2026-12-15-m0-deferred-contracts-coverage.md) maps each to the accepted RFC sections that cover it; it is technical evidence, not the maintainer's decision.
+The existing accepted RFCs cover the minimum error, safety, scheduling, and shutdown contracts for M0. The [coverage note](reviews/2026-12-15-m0-deferred-contracts-coverage.md) maps each requirement to its source and lists the work deferred to later milestones.
 
 ## Startup sequence
 
@@ -100,7 +100,7 @@ Checked against the M0 acceptance checklist in [concept section 7](oxvert-concep
 - [x] Idle RSS and idle CPU baseline ([2026-12-13 macOS M1](benchmarks/results/2026-12-13-m0-runtime-macos-m1.md))
 - [ ] Reproducible startup-to-ready, process cold start, and context-dispatch baselines. The macOS record is unstable across runs; RFC-0600 needs a Linux machine with CPU pinning and a fixed frequency governor
 - [ ] Reproducible clean and incremental build baseline. Not measured; RFC-0600 defines the build workloads; use the proposed [build procedure](benchmarks/build-workloads.md) after review
-- [ ] Maintainer decision that 0006, 0007, 0103, and 0109 are settled for M0. The [coverage note](reviews/2026-12-15-m0-deferred-contracts-coverage.md) maps each to the accepted RFC sections that cover it and lists the gaps, none of which is needed for M0
+- [x] On 2026-12-17, maintainer `kinhluan` [accepted the existing coverage](reviews/2026-12-15-m0-deferred-contracts-coverage.md#maintainer-decision) of RFC-0006, RFC-0007, RFC-0103, and RFC-0109 for M0 only.
 
 M0 is accepted when every item is checked on a commit with green CI. No numerical budget is part of acceptance.
 

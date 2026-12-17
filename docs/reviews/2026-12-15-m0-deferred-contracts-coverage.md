@@ -2,6 +2,10 @@
 
 Reviewer: Claude (agent). This note is technical evidence. It is not a maintainer decision and does not change any RFC status.
 
+## Maintainer decision
+
+On 2026-12-17, `kinhluan` accepted the coverage described below as sufficient for M0. This resolves the [deferred contracts checklist item](../roadmap.md#m0-acceptance-status). The remaining gaps stay with RFC-0006, RFC-0007, RFC-0103, and RFC-0109 for later work. This decision changes no RFC status.
+
 ## Question
 
 [roadmap.md](../roadmap.md) and the [RFC index](../rfc/README.md) say: "Before M0 acceptance, also resolve 0006, 0007, 0103, and 0109. They can start as sections in the runtime and context RFCs." None of those four RFC files exists. This note checks whether the accepted RFCs and the code already settle the parts M0 needs, so that the maintainer can decide whether each item is resolved for M0 or needs its own RFC first.
@@ -49,3 +53,11 @@ Not covered: propagation of a task's own error to whoever submitted it. In M0 th
 | 0006 | RFC-0100, RFC-0101, RFC-0202, `RuntimeError` | Error propagation of task results | No (M0 has no result-carrying API) |
 
 Technical result: each of the four items is settled for M0 by an accepted RFC. Deciding whether that satisfies the roadmap condition is the maintainer's call. If it does, the roadmap can say so and point here. The gaps above should be carried into RFC-0006, RFC-0007, RFC-0103 and RFC-0109 when those files are written.
+
+## Maintainer decision
+
+| Date | Reviewer | Decision | Reviewed commit | PR / issue |
+|---|---|---|---|---|
+| 2026-12-17 | kinhluan | Settled for M0 | a7d248d5990aabfb634fbfd1fce1bfc1155a9673 | https://github.com/kinhluan/oxvert/issues/24 |
+
+The maintainer accepted the scope above: 0006, 0007, 0103 and 0109 are settled for M0 by the accepted RFC sections this note lists. Recorded on behalf of `kinhluan`; this note's technical review is not the decision. The decision covers M0 only. It does not accept RFC-0006, RFC-0007, RFC-0103 or RFC-0109, which have no files yet, and it does not accept any pending correction in RFC-0100 or RFC-0202. The gaps in the summary table remain assigned to later milestones and must be covered by those RFCs before a later feature depends on them. Adding this section does not change the technical content above.
