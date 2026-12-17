@@ -52,7 +52,7 @@ These are Drafts. Their presence in the index does not accept their behavior.
 | 7 | 0101 | 0100 | Affinity, serialization, and interleaving contract |
 | 8 | 0600 | 0005, 0100, 0101 | Reproducible baseline methodology |
 
-Before M0 acceptance, also resolve 0006, 0007, 0103, and 0109. They can start as sections in the runtime and context RFCs.
+The [maintainer decision](../reviews/2026-12-15-m0-deferred-contracts-coverage.md#maintainer-decision) confirms that existing contracts cover M0. IDs 0006, 0007, 0103, and 0109 remain reserved for the broader contracts.
 
 RFC-0005 defines architecture principles. RFC-0601 defines measurement and enforcement. RFC-0305 covers messaging pressure. RFC-0405 covers network streaming pressure.
 
