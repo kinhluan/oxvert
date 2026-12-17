@@ -81,7 +81,7 @@ Solid arrows inside the manager are parent-child deployment links. Solid arrows 
 
 The manager tracks each live deployment by a runtime-local `DeploymentId`. A record owns:
 
-- the Verticle instance and its deployment context;
+- the Verticle instance;
 - its own context and that context's root `ResourceScope`;
 - an optional parent deployment id and ordered child deployment ids;
 - a state and the shared in-progress start/undeploy result.
@@ -91,11 +91,11 @@ The registry contains only live or transitioning deployments. Completed deployme
 ### Deploy
 
 1. Validate the runtime is accepting new deployments.
-2. If a parent is supplied, reserve the child id in the parent's deployment record before invoking the factory. The reservation and the parent's change to `Undeploying` are ordered by the manager's own lock on the parent record: one of them happens first.
-3. Create a new context and its root scope. The deployment context is assigned round-robin across reactors, whatever thread calls deploy. This deliberately does not use RFC-0100's "stay on the current reactor" rule: under that rule every child deployed from inside a Verticle would land on its parent's reactor. Round-robin matches the pin, whose context builder takes `next()` from the event-loop group. A child deployment does not use its parent's context or a child scope of its parent's scope; RFC-0202 binds a child scope to its parent's context.
-4. Allocate the deployment record in `Starting` and dispatch the factory and `Verticle::start` on the deployment context. The factory constructs the instance there; local instance state is not moved across threads.
-5. On successful start, publish `Active`. A parent close that began after reservation owns the child and will undeploy it rather than reject it after start.
-6. If reservation loses to parent close, return `Closed` without invoking the factory. On factory or start failure/panic, roll back any descendants and the scope, collect failures, remove the deployment record, and return a deployment error. Whether `stop` runs after failed start remains open in RFC-0200.
+2. Create the child's deployment record in `Starting` and, if a parent is supplied, add the child id to the parent's record, as one step under the manager's lock on the parent record. That step and the parent's change to `Undeploying` are ordered by that lock: one happens first. A parent that finds a reserved child id therefore always finds its record.
+3. Create a new context and its root scope through `create_deployment_context`, an internal runtime entry point that always assigns round-robin across reactors, whatever thread calls deploy. The public `create_context` keeps RFC-0100's rule: a context created on a reactor stays on that reactor. Under that rule every child deployed from inside a Verticle would land on its parent's reactor. Round-robin matches the pin, whose context builder takes `next()` from the event-loop group. RFC-0100's pending correction adds this entry point; until it is accepted, this step is not implementable. A child deployment does not use its parent's context or a child scope of its parent's scope; RFC-0202 binds a child scope to its parent's context.
+4. Dispatch the factory and `Verticle::start` on the deployment context. The factory constructs the instance there; local instance state is not moved across threads.
+5. On successful start, publish `Active`. A parent undeploy that began after step 2 owns the child and undeploys it rather than reject it after start.
+6. If step 2 loses to the parent's change to `Undeploying`, return `Closed` without invoking the factory. On factory or start failure or panic, roll back the scope, the instance and the context in the undeploy order below, collect failures, remove the deployment record and its id from the parent, and return a deployment error. `stop` is not called after a failed start, RFC-0200's proposed default; that question stays open there.
 
 Starting deployments are tracked before user code runs, so parent undeploy can find in-progress child work. No caller receives an active deployment handle before start succeeds.
 
@@ -120,24 +120,27 @@ sequenceDiagram
             M-->>Caller: deployment handle
         else start fails or panics
             RC-->>M: failure
-            M->>RC: roll back: close root scope, drop instance, close context
+            M->>RC: roll back: close root scope, drop instance, close context (no stop)
             M->>P: remove reserved child id
             M-->>Caller: deployment error with cleanup failures
         end
     end
 ```
 
-If the parent begins undeploy after the reservation but before `start` returns, the parent owns the child: its undeploy waits for the child's start to settle and then undeploys it.
+If the parent begins undeploy after step 2 but before `start` returns, the parent owns the child. The child's undeploy waits for `start` to settle, but only until the cleanup deadline. At the deadline the pending `start` future is dropped on the child's reactor, `stop` is not called, the child's root scope and context are rolled back, and the failure `StartCancelledAtDeadline` is recorded. The parent then continues. A `start` that never returns `Ready` therefore cannot hold the parent's undeploy past its deadline; only a poll that does not return can, as RFC-0100 and RFC-0202 already state.
 
 ### Undeploy
 
 The first undeploy call changes `Active` to `Undeploying`; concurrent calls join that same operation. The proposed cleanup order is:
 
 1. Refuse new child deployments and other deployment-owned registrations.
-2. Undeploy child deployments in reverse successful adoption order, continuing after a child failure. Children may run on other reactors. The parent's undeploy waits for each child's undeploy outcome through that child's shared result; it does not run the child's cleanup on the parent's reactor. If a child's reactor fails, that child's outcome is `RuntimeError::Failed`, it is recorded, and the parent continues.
+2. Undeploy every child in the parent's record, including children still `Starting`, in reverse order of reservation, continuing after a child failure. Children may run on other reactors. The parent's undeploy waits for each child's undeploy outcome through that child's shared result; it does not run the child's cleanup on the parent's reactor. If a child's reactor fails, that child's outcome is `Abandoned`: see "Child reactor failure" below.
 3. Call the Verticle stop hook once, if start succeeded. The scope is still open at this point: tasks the Verticle registered keep running while `stop` runs, so `stop` can signal or drain them. They are cancelled in step 4.
-4. Close the deployment's root scope. It closes the Verticle's own child scopes, cancels owned tasks, and runs hooks under RFC-0202. Then close the deployment's context.
-5. Drop the Verticle instance on its owning reactor and publish the terminal result.
+4. Close the deployment's root scope. It closes the Verticle's own child scopes, cancels owned tasks, and runs hooks under RFC-0202.
+5. Drop the Verticle instance on its owning reactor, while its context is still open, so that its destructor can still use the context.
+6. Close the deployment's context and publish the terminal result.
+
+The order is the same for undeploy and for rollback after a failed start: children, `stop` (only after a successful start), root scope, instance, context.
 
 The manager collects child, stop-hook, scope, and destructor failures. One failure does not skip later cleanup. If the reactor fails, waiters receive `RuntimeError::Failed` and no successful terminal result is invented.
 
@@ -150,23 +153,35 @@ sequenceDiagram
     Caller->>M: undeploy(parent, timeout)
     M->>M: Active to Undeploying (later callers join)
     M->>M: refuse new child reservations
-    loop each child, reverse adoption order
+    loop each reserved child (incl. Starting), reverse reservation order
         M->>RC: undeploy child (same sequence, recursively)
         alt child completes
             RC-->>M: child outcome, failures recorded
+        else child still Starting at the cleanup deadline
+            RC-->>M: start dropped, rolled back, StartCancelledAtDeadline
         else child's reactor fails
-            RC-->>M: Failed, recorded
+            RC-->>M: Abandoned, recorded
         end
     end
     M->>RP: await stop() (scope still open, tasks still run)
     RP-->>M: stop result
     M->>RP: close root scope (cancel tasks, LIFO hooks)
     RP-->>M: scope outcome
-    M->>RP: drop instance, close context
+    M->>RP: drop instance (context still open)
+    M->>RP: close context
     M-->>Caller: outcome with all failures
 ```
 
 A caller whose wait deadline passes receives a timeout and the sequence continues. A later `undeploy` joins the same sequence.
+
+### Child reactor failure
+
+A child's root scope, context, and Verticle instance are bound to the child's reactor. When that reactor fails, RFC-0202 leaves the scope without a final outcome, and nothing on another reactor can run the child's hooks, drop its tasks, or drop its instance. The manager does not pretend otherwise:
+
+- The child's outcome is `Abandoned`. It records that the child's resources were not reclaimed by OxVert and lists what was still owned when the failure was observed: the number of live tasks and pending hooks in its scope, and whether `stop` had run.
+- The child's record leaves the parent's child list, so the parent can continue. The child id is not reused while the runtime lives.
+- The parent's terminal outcome contains the `Abandoned` child. A parent whose children were abandoned does not report clean completion.
+- What a failed reactor's memory and threads do afterwards is RFC-0100's reactor-failure rule, not this RFC's.
 
 ### Deadlines and results
 
@@ -235,10 +250,13 @@ Required before this RFC can move to Implemented:
 - `deploy_publishes_only_after_start_succeeds`: no active id is observable during pending or failed start.
 - `parent_close_owns_a_child_whose_start_is_pending`: a reserved child is cleaned up even if its parent begins undeploy during start.
 - `start_failure_rolls_back_scope_and_removes_record`: partial resources close and the id is not left live.
-- `children_undeploy_in_reverse_adoption_order`: all child cleanup precedes parent stop.
+- `children_undeploy_in_reverse_reservation_order`: every reserved child, including one still `Starting`, is undeployed before parent stop, in reverse order of reservation.
+- `reserved_child_always_has_a_record`: a parent undeploy racing a child deploy finds either no reservation or a `Starting` record, never an id without a record.
+- `pending_child_start_is_dropped_at_the_cleanup_deadline`: a child whose `start` never completes is rolled back at the parent's cleanup deadline with `StartCancelledAtDeadline`; `stop` is not called; the parent completes.
+- `instance_is_dropped_before_its_context_closes`: the Verticle's destructor observes its context as current and open.
 - `child_deployment_gets_its_own_context`: a child deployment's context id differs from its parent's, and its root scope is not a child scope of the parent's scope.
 - `parent_undeploy_waits_for_children_on_other_reactors`: with a child on another reactor, the parent's stop hook runs only after the child's undeploy outcome is known.
-- `child_reactor_failure_does_not_stop_parent_cleanup`: a child's reactor fails during undeploy; the parent records `RuntimeError::Failed` for that child and still runs its own stop and scope close.
+- `child_reactor_failure_is_reported_as_abandoned`: a child's reactor fails during undeploy; the parent records the child as `Abandoned` with what it still owned, still runs its own stop, scope close, instance drop and context close, and does not report clean completion.
 - `stop_failure_does_not_skip_scope_close`: cleanup continues and exposes both outcomes.
 - `concurrent_undeploy_shares_one_operation`: one stop and one scope close occur; callers observe the same completed result when they wait long enough.
 - `undeploy_timeout_does_not_restart_cleanup`: a later waiter joins the original operation.
@@ -253,7 +271,7 @@ No OxVert deployment API has been released. Vert.x source and behavioral compati
 
 ## Unresolved questions
 
-- Is round-robin assignment of deployment contexts right, or should a deploy option let the caller ask for the current reactor? It needs a runtime entry point that RFC-0100 does not have yet: round-robin assignment from a reactor thread.
+- Should a later deploy option let the caller ask for the current reactor instead of round-robin? Not in M1.
 - Should runtime shutdown automatically undeploy every root deployment? RFC-0202's proposed root-scope amendment does not yet answer deployment-manager ordering.
 - Should failed startup invoke `stop`, or is root-scope rollback the only cleanup path?
 - Should a `DeploymentId` be a monotonic `u64`, opaque newtype, or random identifier?
