@@ -35,7 +35,7 @@ Numbered ranges are reserved planning identifiers. Avoid writing every RFC upfro
 | 7 | 0101 Context Execution Semantics | 0100 | Affinity, serialization, and interleaving contract |
 | 8 | 0600 Benchmark Methodology | 0005, 0100, 0101 | Reproducible baseline methodology |
 
-Before M0 acceptance, also resolve the minimum error, safety, scheduling, and shutdown contracts (0006, 0007, 0103, 0109). They can start as sections inside the runtime and context RFCs.
+The M0-specific parts of RFC-0006, RFC-0007, RFC-0103, and RFC-0109 are covered by the Accepted RFCs and code. The [coverage note](reviews/2026-12-15-m0-deferred-contracts-coverage.md) finds no gap that requires the four standalone RFCs before M0. For M0, task-result propagation is out of scope because submissions return `()`; priorities, workers, and timers are later milestones; root-scope closure on shutdown is an M1 decision. The broader RFCs remain backlog work and must cover those later features before implementation depends on them.
 
 ## Startup sequence
 
@@ -99,11 +99,11 @@ Checked against the M0 acceptance checklist in [concept section 7](oxvert-concep
 - [x] Graceful shutdown, rejection of new work, no orphan reactor threads (RFC-0100)
 - [x] Idle RSS and idle CPU baseline ([2026-12-13 macOS M1](benchmarks/results/2026-12-13-m0-runtime-macos-m1.md))
 - [ ] Reproducible startup-to-ready, process cold start, and context-dispatch baselines. The macOS record is unstable across runs; RFC-0600 needs a Linux machine with CPU pinning and a fixed frequency governor
-- [ ] Reproducible clean and incremental build baseline. Not measured; RFC-0600 defines a runtime method only, so a build method is needed first
-- [ ] Maintainer decision that 0006, 0007, 0103, and 0109 are settled for M0. The [coverage note](reviews/2026-12-15-m0-deferred-contracts-coverage.md) maps each to the accepted RFC sections that cover it and lists the gaps, none of which is needed for M0
+- [ ] Reproducible clean and incremental build baseline. Not measured; use the proposed [build workload method](benchmarks/build-workloads.md) after review
+- [x] M0-specific coverage of RFC-0006, RFC-0007, RFC-0103, and RFC-0109 is sufficient. Broader gaps remain assigned to later milestones in the [coverage note](reviews/2026-12-15-m0-deferred-contracts-coverage.md)
 
-M0 is accepted when every item is checked on a commit with green CI. No numerical budget is part of acceptance.
+M0 is accepted when every item is checked on a commit with green CI. No numerical budget is part of acceptance. The 0006/0007/0103/0109 coverage decision above is made for M0 only; it does not accept the separate default-value corrections waiting in RFC-0100.
 
 ## Current work
 
-M0 runtime and context code is in `oxvert-core`, as RFC-0100 and RFC-0101 specify. M1 has started: RFC-0202 (ResourceScope) is Accepted and implemented in `oxvert-core`; its move to Implemented waits for a review of the revised decision 7 and an RFC-0000 rule for recording Implemented. Whether runtime shutdown closes root scopes is discussed in [RFD-0001](rfd/0001-runtime-shutdown-and-root-scope.md). RFC-0200 (Verticle Model) and RFC-0201 (Deployment Engine) are not written yet.
+M0 runtime and context code is in `oxvert-core`, as RFC-0100 and RFC-0101 specify. M1 has started: RFC-0202 (ResourceScope) is Accepted and implemented in `oxvert-core`; its move to Implemented waits for a review of the revised decision 7 and an RFC-0000 rule for recording Implemented. Whether runtime shutdown closes root scopes is discussed in [RFD-0001](rfd/0001-runtime-shutdown-and-root-scope.md). RFC-0200 (Verticle Model) and RFC-0201 (Deployment Engine) now have Draft proposals; their behavior is not accepted and implementation must wait for review.
