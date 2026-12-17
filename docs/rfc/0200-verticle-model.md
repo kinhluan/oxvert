@@ -42,7 +42,7 @@ The pinned Vert.x 5.2.4 public `Verticle` contract has `init`, asynchronous `sta
 |---|---|---|---|
 | Lifecycle hooks | `init`, `start(Promise)`, `stop(Promise)` | Async `start` and `stop`; factory constructs on the owner context | Keep async lifecycle; avoid a separate callback-promise API |
 | Execution affinity | Deployment work runs through Vert.x contexts | One deployment context and one `ResourceScope` node | Make thread and resource ownership visible in Rust types |
-| Child deployment context | Not recorded in the upstream notes. Whether each Vert.x deployment gets its own context must be confirmed against the pin before review | A child deployment shares its parent's context and reactor (RFC-0202 decision 3) | See "Child deployments share one reactor" below |
+| Deployment context | Each Verticle instance gets a new context; for the event-loop model its loop is `next()` from the group, not the parent's ([m0-contracts.md](../upstream/m0-contracts.md#deployment-contexts)) | Each deployment, root or child, gets a new context and its own root `ResourceScope`, assigned round-robin (RFC-0201) | Same ownership shape as the pin; a child may land on its parent's reactor, but never shares its context |
 | Instance count | Vert.x deployments can have multiple instances | One instance per deployment in initial M1 | Keep M1 lifecycle rules small; revisit scaling later |
 | Failure and rollback | Deployment manager rolls back failed starts | Deployment manager owns rollback in RFC-0201 | Keep deployment-tree logic out of the Verticle trait |
 
@@ -52,13 +52,13 @@ Compatibility with Java source APIs is not a goal (RFC-0002). These are proposed
 
 ### Instance and context
 
-A deployment owns exactly one Verticle instance and one scope node. A root deployment creates a context and root `ResourceScope`; a child deployment creates a child scope from its parent's scope and shares the parent's context, as RFC-0202 specifies for M1. The instance and its start/stop futures are local to that context and may be `!Send`.
+A deployment owns exactly one Verticle instance, one context, and that context's root `ResourceScope`. This holds for root and child deployments alike: a child deployment gets a new context, assigned to a reactor round-robin as RFC-0201 proposes, and its own root scope. It does not use a child scope of its parent, because RFC-0202 binds a child scope to its parent's context. The parent link between deployments is kept by the deployment manager (RFC-0201), not by the scope tree. The instance and its start/stop futures are local to its context and may be `!Send`.
 
 The deployment factory or closure must be transferable to the reactor. It constructs the instance only after it reaches that reactor. This prevents a local instance from being created on one thread and moved to another.
 
 The Verticle receives a context and scope view for its whole lifetime. Work it starts must use that scope's registration APIs.
 
-This depends on an API RFC-0202's implementation does not have yet. `ResourceScope::spawn` and `ResourceScope::on_close` currently require `Send` futures and closures (`crates/oxvert-core/src/resource.rs`), while this RFC lets the instance and its work be `!Send`. Before this RFC can be accepted, either RFC-0202 gains a context-local, `!Send` registration API (a known ResourceScope follow-up), or this RFC requires Verticle work registered on the scope to be `Send`. The draft assumes the former. The runtime does not infer ownership of detached work started through an unrelated executor. Configuration is supplied to or captured by the factory for this milestone; a general configuration model belongs to RFC-0205.
+This depends on `ResourceScope::spawn_local` and `ResourceScope::on_close_local`, which RFC-0202 proposes as a pending correction. The accepted RFC-0202 text and the current implementation offer only `Send` registration, which cannot own `!Send` Verticle work. This RFC cannot be accepted before that correction is. The runtime does not infer ownership of detached work started through an unrelated executor. Configuration is supplied to or captured by the factory for this milestone; a general configuration model belongs to RFC-0205.
 
 ### Lifecycle
 
@@ -107,7 +107,7 @@ No signature is committed. RFC-0201 will define how a factory and captured confi
 
 Proposed for review:
 
-- One deployment owns one Verticle instance, one scope node, and the context bound to that node. Child deployments share their parent's context in M1.
+- One deployment owns one Verticle instance, one context, and that context's root scope. A child deployment has its own context; it never shares its parent's.
 - Instance construction, `start`, `stop`, and local future polling happen on the owning context's reactor.
 - A deployment is not visible as active until `start` succeeds.
 - Start and stop hooks run at most once each. Stop runs only after successful start under the current proposal.
@@ -139,7 +139,7 @@ Start, stop, and cleanup failures must be visible in the deployment result or bo
 - **Synchronous hooks.** Easier to call, but cannot await asynchronous setup or shutdown. Rejected for the default API.
 - **Require `Send` instances and futures.** Easier to move between threads, but conflicts with context-local state and the M0 `!Send` model. Rejected for initial M1.
 - **Multiple instances per deployment.** Useful for some workloads, but complicates deployment identity, context ownership, and partial failure. Deferred.
-- **Child deployments share one reactor.** Binding a child deployment to a child scope inherits RFC-0202 decision 3: the whole deployment tree runs on one context and one reactor, so child Verticles never run in parallel with each other or with their parent. Spreading Verticles across reactors would then need separate root deployments. The alternative is to decouple the deployment tree from the scope tree: a child deployment gets a new context and root scope, and the deployment manager, not the scope tree, records the parent link and orders undeploy. That restores parallelism but makes cross-reactor undeploy ordering the manager's job, close to RFC-0204. This draft keeps the shared context; reviewers should decide this explicitly.
+- **Child deployment as a child scope on the parent's context.** Reuses RFC-0202's scope tree for parent-child ordering, but puts a whole deployment tree on one context, so child Verticles never run in parallel with each other or with their parent. It also diverges from the pin, where each instance gets its own context. Rejected: the deployment manager keeps the parent link and orders undeploy across contexts instead.
 - **Call `stop` after a failed `start`.** Could allow user rollback, but risks double cleanup and unclear partially initialized state. Open for review; this draft proposes scope-only rollback.
 
 ## Conformance tests and benchmarks
@@ -147,6 +147,7 @@ Start, stop, and cleanup failures must be visible in the deployment result or bo
 Required before this RFC can move to Implemented:
 
 - `verticle_factory_runs_on_the_deployment_context`: factory and instance observe the deployment's reactor/context.
+- `child_verticle_has_its_own_context`: a child deployment's Verticle observes a context id different from its parent's.
 - `verticle_start_is_async_and_runs_once`: start can yield and is called exactly once.
 - `deployment_is_not_published_before_start_succeeds`: a failed or pending start is not observable as active.
 - `verticle_stop_runs_once_after_successful_start`: stop runs once, after start, on the same context.
@@ -165,8 +166,6 @@ There is no released Verticle API. The Java API is not source-compatible. API st
 
 - Should `stop` run when `start` has returned an error after partial initialization?
 - Should the Verticle receive a `Context`, a `ResourceScope`, or a combined `VerticleContext`?
-- Should child deployments share their parent's reactor (current draft), or get their own context with the parent link kept by the deployment manager?
-- Does RFC-0202 gain a `!Send` registration API, or must scope-registered Verticle work be `Send`?
 - Should the Rust trait be generic over the future type or use a boxed local future?
 - How should a factory error be represented and combined with rollback failures?
 - Is one instance per deployment sufficient for M1?

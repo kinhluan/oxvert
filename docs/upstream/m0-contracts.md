@@ -42,6 +42,16 @@ The public verticle hooks are `init`, `start(Promise<Void>)`, and `stop(Promise<
 
 `DeploymentContextImpl` uses three int states: `ST_DEPLOYED`, `ST_UNDEPLOYING`, and `ST_UNDEPLOYED` (`vertx-core/src/main/java/io/vertx/core/impl/deployment/DefaultDeploymentManager.java:166-172`). `deploy` records the deployment while it is in progress, calls `deployment.deploy`, and on success stores it (`DefaultDeploymentManager.java:126-135`). If a parent exists and `addChild` returns false, that success path undeploys the new deployment as an orphan and fails the result instead of publishing it (`DefaultDeploymentManager.java:136-147`). On deploy failure it calls `rollback` (`DefaultDeploymentManager.java:155-158`). `rollback` moves the state to `ST_UNDEPLOYING` and undeploys children, then sets `ST_UNDEPLOYED`. It calls `deployment.cleanup` only when the child result succeeded; a failed child result is returned instead (`DefaultDeploymentManager.java:183-195`).
 
+### Deployment contexts
+
+Each Verticle instance gets its own context. `DefaultDeployment.deploy` loops over the deployment's instances and, for each one, creates a new `CloseFuture` and builds a new context with `vertx.contextBuilder().withDeployment(id).withCloseFuture(closeFuture)` (`vertx-core/src/main/java/io/vertx/core/impl/deployment/DefaultDeployment.java:131-172`). It then runs that instance's `deploy` on that context with `runOnContext` (`DefaultDeployment.java:173-192`).
+
+For the default event-loop threading model the builder is given no event loop. `ContextBuilderImpl.build` then takes `vertx.nettyEventLoopGroup().next()` (`vertx-core/src/main/java/io/vertx/core/impl/ContextBuilderImpl.java:78-81`, `91`). The parent deployment's event loop is not passed. For the worker and virtual-thread models, the first instance's context picks an event loop and later instances of the same deployment reuse that event loop, each still with its own context (`DefaultDeployment.java:139-166`).
+
+The parent link is kept by the deployment manager, not by the context: `DefaultDeploymentManager.deploy(parentID, ...)` looks up the parent deployment and passes it to `new DeploymentContextImpl(deployment, parent, deploymentID)` (`DefaultDeploymentManager.java:117-127`). Undeploy and cleanup close each instance's own context close future (`DefaultDeployment.java:212`, `245`).
+
+Read at the pinned commit on 2026-12-17. This records what the pin does. It does not choose OxVert behavior.
+
 ## Cleanup
 
 `undeploy` refuses a second undeploy once the state is `ST_UNDEPLOYED` (`DefaultDeploymentManager.java:216-218`). Otherwise it undeploys children first (`DefaultDeploymentManager.java:220-223`, `202-210`), then calls `deployment.undeploy()`, removes the deployment id, and calls `deployment.cleanup` (`DefaultDeploymentManager.java:225-232`).
