@@ -377,22 +377,19 @@ The maintainer settled decisions 1–6 on 2026-12-14 and revised decision 7 on 2
 
 None, once the revised decision 7 is reviewed.
 
-## Pending correction for review
-
-The existing review rows cover decision 7 as it stood at `dd2cc2edc74a129676dd8ffeb17fdc8be46206d7`: the completion signal was chosen at implementation, `tokio::sync::watch` was preferred, and a bare `Notify` was not sufficient on its own. This revision specifies `tokio::sync::Notify` together with a stored final outcome, where the stored outcome is the source of truth and `Notify` only wakes waiters. The existing rows do not approve this correction; a review must identify the commit containing it.
-
-A second correction adds context-local registration: `ResourceScope::spawn_local` and `ResourceScope::on_close_local` for `!Send` tasks and hooks, accepted only on the owning reactor, with every local entry dropped on that reactor, and stored in reactor-local storage while the shared state keeps only its index. RFC-0200 lets a Verticle and its futures be `!Send` and requires its work to be registered on its scope; with `Send`-only registration the scope could not own that work. The accepted text and the implementation offer only `Send` registration. The existing rows do not approve this correction either; it is not implemented, and a review must identify the commit containing it.
-
 ## Review record
 
 | Date | Reviewer | Decision | Reviewed commit | PR / issue |
 |---|---|---|---|---|
 | 2026-12-14 | kinhluan | Accepted | 67ea92fec9f3745046f38f58c9c65482d311a992 | https://github.com/kinhluan/oxvert/pull/13 |
 | 2026-12-15 | kinhluan | Accepted | dd2cc2edc74a129676dd8ffeb17fdc8be46206d7 | https://github.com/kinhluan/oxvert/issues/17 |
+| 2026-12-17 | kinhluan | Accepted | cbfd6bd03675ea3b18519635af067d64931bdb5c | https://github.com/kinhluan/oxvert/issues/28 |
 
 Decision: the maintainer explicitly instructed Claude to record acceptance under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the agent's technical review is not the decision. The written review is [2026-12-14 resource ownership review](../reviews/2026-12-14-resource-ownership-review.md), and its three conditions apply at implementation review. Acceptance does not accept the proposed RFC-0100 shutdown amendment, which needs its own review record. This recording change does not alter normative text.
 
 Latest decision: the maintainer instructed Codex to record acceptance of the reactor-failure outcome correction under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the technical review is [2026-12-15 RFC-0202 close outcome correction review](../reviews/2026-12-15-rfc-0202-close-outcome-correction-review.md). This decision covers commit `dd2cc2e`, which clarifies that a completed close sequence has a final outcome while reactor failure before completion returns `RuntimeError::Failed` and leaves no final outcome. It does not mark RFC-0202 Implemented and does not accept the separate RFC-0100 shutdown amendment. This recording change does not alter normative text.
+
+Latest decision: the maintainer agreed on 2026-12-17 to revised decision 7 (`tokio::sync::Notify` with a stored final outcome) and to `ResourceScope::spawn_local` and `on_close_local` for `!Send` entries with reactor-local storage, and instructed Claude to record acceptance under RFC-0000's solo-maintainer procedure. Recorded on behalf of `kinhluan`; the technical review is [2026-12-17 RFC-0100 and RFC-0202 corrections review](../reviews/2026-12-17-rfc-0100-0202-corrections-review.md). This row covers commit `cbfd6bd`. The `!Send` registration is accepted specification-first: it is not implemented, and RFC-0202 does not move to Implemented until it and its conformance tests are. This recording change does not alter normative text.
 
 ## References
 
