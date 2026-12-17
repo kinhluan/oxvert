@@ -16,6 +16,18 @@ Derived from [oxvert-concept.md](oxvert-concept.md) sections 6, 7, 8, and 10. Ve
 | M5 | Validated reactive foundation | 0.1.0 |
 | Later | TCP/HTTP; Vert.x bridge; distributed bus; production hardening | 0.2–0.5 (tentative) |
 
+Releases are Git tags and GitHub releases; crates are not published to crates.io. A milestone's version is tagged only when the milestone is accepted. Before that, pre-releases may be tagged:
+
+| Tag | When |
+|---|---|
+| v0.0.1-alpha.1 | M0 code done, M0 acceptance still open |
+| v0.0.1 | M0 accepted, including the Linux timing and build baselines |
+| v0.0.2-alpha.1 | Verticle and deployment run end to end |
+| v0.0.2 | M1 accepted |
+| v0.0.3 | M2 (local Event Bus) accepted |
+
+See [CHANGELOG.md](../CHANGELOG.md).
+
 Minimal timer, worker, and cancellation behavior may be needed earlier for lifecycle tests. Bounded admission and cleanup must be designed before messaging, not retrofitted at M4.
 
 Indicative eight-week sequence: week 1 research and RFCs; week 2 reactor; week 3 context; week 4 scheduler, timer, and worker; week 5 resource lifecycle; week 6 deployment; week 7 local bus; week 8 validation. Version labels and week order can be reconciled after RFC dependencies are resolved.
