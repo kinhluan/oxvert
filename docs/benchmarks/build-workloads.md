@@ -1,24 +1,30 @@
-# Proposed M0 build-baseline workloads
+# Proposed M0 build-baseline procedure
 
-**Status:** Proposed supplemental workload definition for RFC-0600
+**Status:** Proposed procedure under RFC-0600. It does not change RFC-0600.
 **Created:** 2026-12-16
 
-RFC-0600 already defines the shared record fields, cache states, reset rules, three timed samples, and median. This document specifies which current targets and edits fill the clean and incremental build rows. It adds no measurement, threshold, or CI gate. Review this workload definition before treating a result as an M0 build baseline.
+RFC-0600's "Build series" owns the build workloads: the commands, the cache states, the restore rules, three timed samples, and the median. This page does not add or replace a workload. It records only what RFC-0600 leaves to each record: the one source edit for the `incremental` state, how dependencies are fetched outside the timed interval, the environment, and how the results map onto the rows in [benchmarks/README.md](README.md). It adds no measurement, threshold, or CI gate. Review this procedure before treating a result as an M0 build baseline.
 
-## Series and environment
+## Workloads
 
-The three rows in `docs/benchmarks/README.md` describe developer iteration, so the proposed Cargo series uses the workspace's default `dev` profile. A release-profile build is a separate workload and must not be substituted into these rows.
+The Cargo compatibility series is exactly RFC-0600's two commands, each a separate workload:
 
-Use the same dedicated Linux machine for the three rows, pin each build to the same fixed CPU set, set and record the `performance` governor, and run no other build or benchmark at the same time. Record the commit, Rust and Bazel toolchains, linker, CPU/RAM, OS, lockfile hashes, exact command, profile, cache state, CPU affinity, governor, and all three sample times as RFC-0600 requires.
+- `cargo check --workspace`
+- `cargo build --workspace --timings`
 
-Cargo and Bazel are separate series. Do not combine their samples or compare their numbers as though their cache models were equivalent. The current sample target is the facade runtime example:
+Use the default `dev` profile. A release build is a separate record and needs the extra fields RFC-0600 names for it. Each workload is recorded in the `clean` and `incremental` cache states. A `warm` record is optional for M0.
 
-- Cargo: `oxvert` example `runtime`.
-- Bazel: `//crates/oxvert:runtime`.
+Bazel is a separate series. Until RFC-0603 defines Bazel build strategy, the proposed Bazel workload is `bazelisk build //...` with the fields RFC-0600 lists for Bazel. Do not combine Bazel and Cargo samples, and do not compare their numbers as though their cache models were equivalent. A remote-cache hit is not a clean compile.
 
-This small example exercises the facade and runtime/context path. It is a repository fixture, not a representative downstream application.
+## Dependencies outside the timed interval
 
-Measure a command with a monotonic clock around the child process. For example, a small Python runner may do:
+Fetching crates is preparation, not compilation. Before the first sample, run `cargo fetch --locked` untimed. Run each timed command with `--locked --offline` appended. These flags do not change what is compiled; they make a missing download fail the sample instead of adding network time to it. Record the full argument vector.
+
+## Environment
+
+Use the same dedicated Linux machine as the runtime timing series. Pin each build to the same fixed CPU set, set and record the `performance` governor, and run no other build or benchmark at the same time. Record the commit, Rust and Bazel toolchains, linker, CPU and RAM, OS, lockfile hashes, exact command, profile, cache state, CPU affinity, governor, and all three sample times, as RFC-0600 requires.
+
+Measure each command with a monotonic clock around the child process. For example:
 
 ```python
 import subprocess
@@ -31,47 +37,39 @@ print(f"elapsed_ns: {elapsed_ns}")
 raise SystemExit(result.returncode)
 ```
 
-The runner, its version, and the exact argument vector are part of the record. The timed interval excludes checkout, cache preparation, source edits, and restoration.
+The runner and its version are part of the record. A failed command invalidates that sample.
 
-## Clean sample application build
+## Clean state
 
-For each of three samples, use the same committed source tree and a new empty build output directory. Do not delete or overwrite the developer's existing `target` directory. For Cargo, run:
+RFC-0600 requires an empty `target` directory before each sample. To avoid deleting a developer's own build output, point each sample at a new empty directory instead, for example `CARGO_TARGET_DIR=/tmp/oxvert-clean-N` with a different `N` per sample. That is the same empty-target condition. No extra compiler cache is used; if one is, the record names it.
 
-```sh
-CARGO_TARGET_DIR=/tmp/oxvert-clean-sample-N cargo build --locked -p oxvert --example runtime
-```
+## Incremental state: the recorded edit
 
-Replace `N` with a different fresh directory for each sample. There must be no shared compiler cache unless the record names it; the proposed baseline has none. Time the command with the monotonic runner above. A failed build invalidates that sample. Report all three successful durations and their median.
-
-For Bazel, use a fresh output root for every sample and run `bazelisk build //crates/oxvert:runtime`. Record the exact output-root setup, daemon state, Bazel version, and cache state. A remote-cache hit is not a clean compile; record it as a separate cache-hit workload.
-
-## Incremental business-logic build
-
-Each sample starts from a warm successful build of the same target. Apply the same fixed edit to `crates/oxvert/examples/runtime.rs`, then time the rebuild. The edit must change example behavior while preserving the dependency graph, public API, and build configuration. Record the patch contents or its hash.
-
-The proposed fixture edit is:
+RFC-0600 requires one recorded source edit. The proposed edit changes one string literal in `oxvert-core`, so that the core crate and every crate depending on it are rebuilt, without changing the dependency graph, the public API, or the build configuration:
 
 ```diff
--    println!("context {context_id}: {results:?}");
-+    println!("runtime context {context_id}: {results:?}");
+--- a/crates/oxvert-core/src/runtime.rs
++++ b/crates/oxvert-core/src/runtime.rs
+-            Self::AdmissionFull => "admission is full",
++            Self::AdmissionFull => "admission is full (no permit)",
 ```
 
-Cargo command after applying the edit:
+Before each sample, restore the source base and that base's build cache, then apply the edit, as RFC-0600 specifies. Record the base commit and the patch, or its hash. Changing the edit starts a new series.
 
-```sh
-CARGO_TARGET_DIR=/tmp/oxvert-incremental-business-N cargo build --locked -p oxvert --example runtime
-```
+## Mapping onto the benchmark rows
 
-For each of three samples, restore the same source commit and warm base cache, apply the same edit, and then time the command. Do not reuse the cache after the timed edit for the next sample. Use the matching Bazel target and an independently restored output root for its separate series.
+The rows in [benchmarks/README.md](README.md) carry the concept's labels. The workspace has no sample application, so the records fill them as follows, and each record states the RFC-0600 workload it measured:
 
-## Incremental event-handler build
+| Row | Filled by |
+|---|---|
+| Clean sample application build | `cargo build --workspace --timings`, `clean`. The workspace stands in for a sample application until one exists |
+| Incremental business logic build | `cargo build --workspace --timings`, `incremental`, with the edit above |
+| Incremental event handler build | Not measured. There is no event-handler API before M2. Do not fill it with a synthetic fixture |
 
-There is no event-bus or event-handler API in M0. Keep **Incremental event handler build** marked `not measured` until M2 provides a real handler target and example. At that point, define and review an edit that changes handler logic without changing dependencies or schemas. Do not create a synthetic handler fixture and report it as an M0 event-handler baseline.
+`cargo check --workspace` results are recorded too, but do not fill these rows.
 
 ## Interpretation
 
 - These are reproducible observations, not pass/fail limits. The concept's aspirational times remain aspirational.
-- The clean workload measures a small repository example, not a representative application.
-- Incremental results apply only to the exact edit, target, profile, cache state, and build system recorded.
-- Changing the target or edit starts a new workload series.
-- RFC-0600 owns the common record protocol. RFC-0603, when drafted and reviewed, owns Cargo/Bazel build strategy and any later changes to comparing their workloads.
+- Incremental results apply only to the exact edit, profile, cache state, and build system recorded.
+- RFC-0600 owns the record protocol and the workloads. A different command or target is an RFC-0600 amendment, not a change to this page.

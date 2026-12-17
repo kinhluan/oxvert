@@ -79,7 +79,7 @@ The first undeploy call changes `Active` to `Undeploying`; concurrent calls join
 
 1. Refuse new child deployments and other deployment-owned registrations.
 2. Undeploy child deployments in reverse successful adoption order, continuing after a child failure.
-3. Call the Verticle stop hook once, if start succeeded.
+3. Call the Verticle stop hook once, if start succeeded. The scope is still open at this point: tasks the Verticle registered keep running while `stop` runs, so `stop` can signal or drain them. They are cancelled in step 4.
 4. Close the deployment scope node. It closes remaining child scopes, cancels owned tasks, and runs hooks under RFC-0202.
 5. Drop the Verticle instance on its owning reactor and publish the terminal result.
 
@@ -167,6 +167,7 @@ No OxVert deployment API has been released. Vert.x source and behavioral compati
 
 ## Unresolved questions
 
+- Should a child deployment share its parent's context (current draft, from RFC-0202 decision 3), or get its own context with the parent link kept here? See RFC-0200's alternatives.
 - Should runtime shutdown automatically undeploy every root deployment? RFC-0202's proposed root-scope amendment does not yet answer deployment-manager ordering.
 - Should failed startup invoke `stop`, or is root-scope rollback the only cleanup path?
 - Should a `DeploymentId` be a monotonic `u64`, opaque newtype, or random identifier?

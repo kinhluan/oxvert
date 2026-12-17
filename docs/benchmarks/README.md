@@ -28,4 +28,4 @@ Benchmark records store measured outcomes. The first M0 runtime record is [2026-
 
 Record CPU, OS, Rust version, linker, profile, dependency versions, cache state, and workload with any future measurement. Track clean, warm, incremental, and CI builds separately. Do not compare unlike workloads.
 
-The proposed concrete clean and incremental workloads are in [build-workloads.md](build-workloads.md). They supplement RFC-0600's general build-series protocol and require review before their results are treated as M0 baselines. The event-handler workload remains deferred until M2 provides a real target.
+The proposed procedure for RFC-0600's build workloads (the incremental edit, dependency prefetch, environment, and how results fill these rows) is in [build-workloads.md](build-workloads.md). It requires review before its results are treated as M0 baselines. The event-handler workload remains deferred until M2 provides a real target.

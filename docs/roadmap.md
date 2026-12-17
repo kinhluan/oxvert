@@ -99,7 +99,7 @@ Checked against the M0 acceptance checklist in [concept section 7](oxvert-concep
 - [x] Graceful shutdown, rejection of new work, no orphan reactor threads (RFC-0100)
 - [x] Idle RSS and idle CPU baseline ([2026-12-13 macOS M1](benchmarks/results/2026-12-13-m0-runtime-macos-m1.md))
 - [ ] Reproducible startup-to-ready, process cold start, and context-dispatch baselines. The macOS record is unstable across runs; RFC-0600 needs a Linux machine with CPU pinning and a fixed frequency governor
-- [ ] Reproducible clean and incremental build baseline. Not measured; use the proposed [build workload method](benchmarks/build-workloads.md) after review
+- [ ] Reproducible clean and incremental build baseline. Not measured; RFC-0600 defines the build workloads; use the proposed [build procedure](benchmarks/build-workloads.md) after review
 - [ ] Maintainer decision that 0006, 0007, 0103, and 0109 are settled for M0. The [coverage note](reviews/2026-12-15-m0-deferred-contracts-coverage.md) maps each to the accepted RFC sections that cover it and lists the gaps, none of which is needed for M0
 
 M0 is accepted when every item is checked on a commit with green CI. No numerical budget is part of acceptance.
