@@ -23,7 +23,7 @@ Goals:
 
 - Give each live deployment a stable id and one lifecycle state machine.
 - Own each Verticle instance, its context, and its root scope from construction through cleanup.
-- Make a deployment visible only after successful start and parent adoption.
+- Make a deployment visible only after successful start, and only under a parent that reserved it.
 - Define rollback if factory creation or start fails.
 - Make undeploy idempotent and safe under concurrent callers.
 - Close child deployments before the parent Verticle and its scope.
@@ -133,9 +133,9 @@ If the parent begins undeploy after step 2 but before `start` returns, the paren
 
 The first undeploy call changes `Active` to `Undeploying`; concurrent calls join that same operation. The proposed cleanup order is:
 
-1. Refuse new child deployments and other deployment-owned registrations.
+1. Refuse new child deployments. This is the manager's own state and needs nothing from RFC-0202. Registrations on the deployment's root scope are not refused here: the scope stays open, and any handle, including a `ResourceScopeSend` issued earlier, may still register tasks and hooks until step 4 closes the scope. RFC-0202's registration/close linearization decides whether each such registration is cleaned up by that close or refused by it. `stop` may rely on this, for example to spawn a task that drains work.
 2. Undeploy every child in the parent's record, including children still `Starting`, in reverse order of reservation, continuing after a child failure. Children may run on other reactors. The parent's undeploy waits for each child's undeploy outcome through that child's shared result; it does not run the child's cleanup on the parent's reactor. If a child's reactor fails, that child's outcome is `Abandoned`: see "Child reactor failure" below.
-3. Call the Verticle stop hook once, if start succeeded. The scope is still open at this point: tasks the Verticle registered keep running while `stop` runs, so `stop` can signal or drain them. They are cancelled in step 4.
+3. Call the Verticle stop hook once, if start succeeded. The scope is still open at this point: tasks the Verticle registered keep running while `stop` runs, so `stop` can signal or drain them. They are cancelled in step 4. `stop` is bounded by the cleanup deadline: if it has not returned `Ready` by then, its future is dropped on the owning reactor, `StopCancelledAtDeadline` is recorded, and step 4 starts with the scope already in forced mode. If the deadline has already passed when step 3 is reached, `stop` is not called and `StopSkippedAtDeadline` is recorded.
 4. Close the deployment's root scope. It closes the Verticle's own child scopes, cancels owned tasks, and runs hooks under RFC-0202.
 5. Drop the Verticle instance on its owning reactor, while its context is still open, so that its destructor can still use the context.
 6. Close the deployment's context and publish the terminal result.
@@ -163,8 +163,12 @@ sequenceDiagram
             RC-->>M: Abandoned, recorded
         end
     end
-    M->>RP: await stop() (scope still open, tasks still run)
-    RP-->>M: stop result
+    alt before cleanup deadline
+        M->>RP: await stop() (scope still open, tasks still run)
+        RP-->>M: stop result, or StopCancelledAtDeadline
+    else deadline already passed
+        M->>M: StopSkippedAtDeadline
+    end
     M->>RP: close root scope (cancel tasks, LIFO hooks)
     RP-->>M: scope outcome
     M->>RP: drop instance (context still open)
@@ -184,6 +188,16 @@ A child's root scope, context, and Verticle instance are bound to the child's re
 - What a failed reactor's memory and threads do afterwards is RFC-0100's reactor-failure rule, not this RFC's.
 
 ### Deadlines and results
+
+#### Deadlines in a deployment tree
+
+Deadlines are absolute instants, and each deployment's cleanup deadline is fixed by the first undeploy that reaches it, as RFC-0202 fixes a scope's.
+
+- When a parent's undeploy starts a child's undeploy, it passes its own absolute cleanup deadline. The child uses it as its cleanup deadline.
+- If the child's undeploy is already running, started earlier by another caller, its cleanup deadline stays as it was. The parent joins that operation and waits for its outcome. A parent does not move a child's deadline in either direction.
+- The parent's stop hook runs only after every child's outcome is known. If that happens after the parent's own cleanup deadline, the parent's `stop` is not called (`StopSkippedAtDeadline`) and its scope is closed in forced mode at once.
+- A parent's cleanup therefore ends no later than the latest cleanup deadline in its subtree, plus the time of any poll or destructor that does not return, which no deadline can interrupt.
+- A caller's wait deadline is separate from all of this. A caller whose wait ends first receives a wait timeout, and the cleanup continues. A wait timeout is not a cleanup outcome and is never recorded as one.
 
 The first undeploy caller sets the cleanup deadline. Later callers may use different wait deadlines without moving cleanup's deadline, following RFC-0202. A wait timeout means that caller stopped waiting; undeploy may still be running. A later call joins the same operation.
 
@@ -208,7 +222,7 @@ Proposed invariants:
 - A child is reserved with its parent before factory/start code runs.
 - `Active` is observable only after start succeeds.
 - A deployment's stop and scope cleanup run at most once.
-- Child deployments are undeployed in reverse adoption order before parent stop.
+- Every reserved child, including one still `Starting`, is undeployed in reverse reservation order before parent stop.
 - Cleanup continues after child, stop, scope-hook, or destructor failures; all such failures remain observable.
 - Repeated or concurrent undeploy calls do not rerun cleanup.
 - A timed-out caller does not cancel or restart the shared cleanup operation.
@@ -253,6 +267,10 @@ Required before this RFC can move to Implemented:
 - `children_undeploy_in_reverse_reservation_order`: every reserved child, including one still `Starting`, is undeployed before parent stop, in reverse order of reservation.
 - `reserved_child_always_has_a_record`: a parent undeploy racing a child deploy finds either no reservation or a `Starting` record, never an id without a record.
 - `pending_child_start_is_dropped_at_the_cleanup_deadline`: a child whose `start` never completes is rolled back at the parent's cleanup deadline with `StartCancelledAtDeadline`; `stop` is not called; the parent completes.
+- `pending_stop_is_dropped_at_cleanup_deadline`: a `stop` that never completes is dropped on the owning reactor at the cleanup deadline; `StopCancelledAtDeadline` is recorded and the scope closes in forced mode.
+- `parent_joins_a_child_undeploy_already_running`: a child already undeploying with a later deadline keeps that deadline; the parent waits for its outcome, then skips its own `stop` if its deadline has passed.
+- `child_inherits_the_parent_cleanup_deadline`: a child whose undeploy is started by its parent uses the parent's absolute deadline.
+- `old_send_handle_can_register_until_scope_close`: during `stop`, a `ResourceScopeSend` issued before undeploy can still register a task, which is cancelled at scope close.
 - `instance_is_dropped_before_its_context_closes`: the Verticle's destructor observes its context as current and open.
 - `child_deployment_gets_its_own_context`: a child deployment's context id differs from its parent's, and its root scope is not a child scope of the parent's scope.
 - `parent_undeploy_waits_for_children_on_other_reactors`: with a child on another reactor, the parent's stop hook runs only after the child's undeploy outcome is known.
