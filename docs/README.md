@@ -15,6 +15,9 @@ Read in this order when the pages overlap. The rule under each row says which fi
 | [upstream/m1-resource-ownership.md](upstream/m1-resource-ownership.md) | Observed Vert.x close and ownership behavior for M1 (CloseFuture, CloseSequence) | Evidence for RFC-0202. It does not choose OxVert behavior |
 | [rfc/README.md](rfc/README.md) | RFC index and the status rules in RFC-0000 | An Accepted RFC is the decision. A Draft RFC is a proposal. The concept, vision, architecture, and roadmap do not override either |
 | [rfd/README.md](rfd/README.md) | Open design questions and cross-project lessons | An RFD is discussion material only. It does not change an RFC or record an accepted decision |
+| [rfc/0200-verticle-model.md](rfc/0200-verticle-model.md) | Draft Verticle lifecycle contract for M1 | RFC-0200 is a proposal until reviewed and accepted |
+| [rfc/0201-deployment-engine.md](rfc/0201-deployment-engine.md) | Draft deployment and rollback contract for M1 | RFC-0201 is a proposal until reviewed and accepted |
+| [benchmarks/build-workloads.md](benchmarks/build-workloads.md) | Proposed procedure for RFC-0600 build records: the incremental edit, dependency prefetch, environment, and row mapping | RFC-0600 owns the workloads; this page changes none and contains no measurement or threshold |
 | [adr/README.md](adr/README.md) | Why a choice was made, after review | An ADR does not get ahead of the RFC it records |
 | [benchmarks/README.md](benchmarks/README.md) | Metric names and results | An unmeasured row is not a threshold and not a CI gate. RFC-0600 is Accepted and defines the method. It sets no gate |
 | [testing/lifecycle-loom.md](testing/lifecycle-loom.md) | Loom coverage for context and ResourceScope registration/close atomic ordering | It covers lifecycle protocols, not the whole runtime |

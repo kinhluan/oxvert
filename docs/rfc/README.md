@@ -30,6 +30,15 @@ Candidate ADRs remain proposed until reviewed: adopt Tokio, dedicated reactor th
 | 0202 | Accepted | [0202-resource-ownership.md](0202-resource-ownership.md) |
 | 0600 | Accepted | [0600-benchmark-methodology.md](0600-benchmark-methodology.md) |
 
+## M1 proposals
+
+These are Drafts. Their presence in the index does not accept their behavior.
+
+| ID | Status | File |
+|---|---|---|
+| 0200 | Draft | [0200-verticle-model.md](0200-verticle-model.md) |
+| 0201 | Draft | [0201-deployment-engine.md](0201-deployment-engine.md) |
+
 ## Initial batch and dependencies
 
 | Order | RFC | Prerequisite | Exit criterion |
