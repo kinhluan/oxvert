@@ -52,6 +52,31 @@ The proposal intentionally changes when child ownership is reserved and how clea
 
 ## Proposed design
 
+### Ownership
+
+The deployment tree and the scope trees are separate structures. The manager owns the deployment tree, which may span reactors. Each deployment owns one context and that context's root scope; a scope tree never leaves its context.
+
+```mermaid
+flowchart LR
+    subgraph Manager[Deployment manager]
+        DA[Deployment A] --> DB[Deployment B]
+        DA --> DC[Deployment C]
+    end
+    subgraph R0[Reactor 0]
+        CA[Context A] --> SA[Root scope A]
+        SA --> SA1[Child scope]
+        CC[Context C] --> SC[Root scope C]
+    end
+    subgraph R1[Reactor 1]
+        CB[Context B] --> SB[Root scope B]
+    end
+    DA -. owns .-> CA
+    DB -. owns .-> CB
+    DC -. owns .-> CC
+```
+
+Solid arrows inside the manager are parent-child deployment links. Solid arrows inside a reactor are RFC-0202 scope links, which stay within one context. Dotted arrows are ownership. Round-robin assignment may put a child on its parent's reactor, as C is here, but never in its parent's context.
+
 ### Deployment record
 
 The manager tracks each live deployment by a runtime-local `DeploymentId`. A record owns:
@@ -74,6 +99,36 @@ The registry contains only live or transitioning deployments. Completed deployme
 
 Starting deployments are tracked before user code runs, so parent undeploy can find in-progress child work. No caller receives an active deployment handle before start succeeds.
 
+```mermaid
+sequenceDiagram
+    participant Caller
+    participant M as Manager
+    participant P as Parent record
+    participant RC as Child's reactor
+    Caller->>M: deploy(factory, parent)
+    M->>P: reserve child id (under parent record lock)
+    alt parent already Undeploying
+        P-->>M: refused
+        M-->>Caller: Err(Closed), factory never runs
+    else reserved
+        M->>M: create context (round-robin) and root scope, record Starting
+        M->>RC: send factory
+        RC->>RC: construct Verticle, await start()
+        alt start succeeds
+            RC-->>M: Ok
+            M->>M: publish Active
+            M-->>Caller: deployment handle
+        else start fails or panics
+            RC-->>M: failure
+            M->>RC: roll back: close root scope, drop instance, close context
+            M->>P: remove reserved child id
+            M-->>Caller: deployment error with cleanup failures
+        end
+    end
+```
+
+If the parent begins undeploy after the reservation but before `start` returns, the parent owns the child: its undeploy waits for the child's start to settle and then undeploys it.
+
 ### Undeploy
 
 The first undeploy call changes `Active` to `Undeploying`; concurrent calls join that same operation. The proposed cleanup order is:
@@ -85,6 +140,33 @@ The first undeploy call changes `Active` to `Undeploying`; concurrent calls join
 5. Drop the Verticle instance on its owning reactor and publish the terminal result.
 
 The manager collects child, stop-hook, scope, and destructor failures. One failure does not skip later cleanup. If the reactor fails, waiters receive `RuntimeError::Failed` and no successful terminal result is invented.
+
+```mermaid
+sequenceDiagram
+    participant Caller
+    participant M as Manager
+    participant RC as Child reactors
+    participant RP as Parent's reactor
+    Caller->>M: undeploy(parent, timeout)
+    M->>M: Active to Undeploying (later callers join)
+    M->>M: refuse new child reservations
+    loop each child, reverse adoption order
+        M->>RC: undeploy child (same sequence, recursively)
+        alt child completes
+            RC-->>M: child outcome, failures recorded
+        else child's reactor fails
+            RC-->>M: Failed, recorded
+        end
+    end
+    M->>RP: await stop() (scope still open, tasks still run)
+    RP-->>M: stop result
+    M->>RP: close root scope (cancel tasks, LIFO hooks)
+    RP-->>M: scope outcome
+    M->>RP: drop instance, close context
+    M-->>Caller: outcome with all failures
+```
+
+A caller whose wait deadline passes receives a timeout and the sequence continues. A later `undeploy` joins the same sequence.
 
 ### Deadlines and results
 
