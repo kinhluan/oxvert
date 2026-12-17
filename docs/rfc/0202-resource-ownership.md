@@ -250,6 +250,7 @@ match scope.close_blocking(Duration::from_secs(5))? {
 ```
 
 - `ResourceScope` is `!Send`, like `Context`. `ResourceScope::send()` returns a `Send` handle that can register `Send` tasks and close the scope from another thread.
+- *(Pending correction.)* `ResourceScope::spawn_local(future)` and `ResourceScope::on_close_local(hook)` register a `!Send` task or close hook. Like `Context::spawn_local`, they succeed only when called on the reactor that owns the scope's context, and return `RuntimeError::NotOnReactor` elsewhere. A local entry follows the same admission, capacity, cleanup order, deadline and reporting rules as a `Send` entry. It is polled, run, and dropped only on the owning reactor, including when cleanup is forced, when a hook is skipped because the context closed, and when the reactor stops.
 - `close` is asynchronous. Poll its returned future inside a Tokio runtime with time enabled; it completes on that caller runtime when the outcome is known. Synchronous callers use `close_blocking`.
 - `close_blocking` blocks a thread that is not a reactor thread. On a reactor thread it returns `RuntimeError::OnReactor`, as `shutdown` does.
 
@@ -347,6 +348,7 @@ Required before this RFC can move to Implemented:
 - **Capacity:** registration number `scope_capacity + 1` fails with `AdmissionFull`, and completed tasks free their entries.
 - **Cancellation context:** task destructors run with the scope's context current.
 - **Reentrant close:** a hook that calls `close` on its own scope receives `RuntimeError::ReentrantClose` without waiting, and the cleanup sequence continues.
+- **Local entries (pending correction):** `scope_local_task_and_hook_run_on_the_owner_reactor` registers a `!Send` task and hook on the owner reactor and observes cleanup order; `scope_local_registration_off_reactor_is_rejected` requires `NotOnReactor` off that reactor; `skipped_local_hook_is_dropped_on_the_owner_reactor` closes the context with a local hook registered and requires the hook's destructor to run on the owner reactor.
 - **Reactor failure:** `scope_waiter_returns_failed_when_its_reactor_fails` starts close with a wait deadline, fails the owning reactor before that deadline, and requires the waiter to return `RuntimeError::Failed` promptly.
 
 Benchmarks (RFC-0600, separate workloads, not gates):
@@ -377,6 +379,8 @@ None, once the revised decision 7 is reviewed.
 ## Pending correction for review
 
 The existing review rows cover decision 7 as it stood at `dd2cc2edc74a129676dd8ffeb17fdc8be46206d7`: the completion signal was chosen at implementation, `tokio::sync::watch` was preferred, and a bare `Notify` was not sufficient on its own. This revision specifies `tokio::sync::Notify` together with a stored final outcome, where the stored outcome is the source of truth and `Notify` only wakes waiters. The existing rows do not approve this correction; a review must identify the commit containing it.
+
+A second correction adds context-local registration: `ResourceScope::spawn_local` and `ResourceScope::on_close_local` for `!Send` tasks and hooks, accepted only on the owning reactor, with every local entry dropped on that reactor. RFC-0200 lets a Verticle and its futures be `!Send` and requires its work to be registered on its scope; with `Send`-only registration the scope could not own that work. The accepted text and the implementation offer only `Send` registration. The existing rows do not approve this correction either; it is not implemented, and a review must identify the commit containing it.
 
 ## Review record
 
