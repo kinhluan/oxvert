@@ -11,7 +11,10 @@
 # medians, and the ratio of the largest run median to the smallest. A timing
 # metric whose ratio exceeds 1.20 is reported as unstable, not as a baseline.
 #
-# On Linux, OXVERT_BENCH_CPU=<list> pins the harness with `taskset -c`.
+# On Linux, OXVERT_BENCH_CPU=<list> pins the harness with `taskset -c`. A
+# stable timing metric counts as a baseline only when the pinned CPU also
+# reports the `performance` governor; an unknown governor (for example on a
+# cloud VM) keeps timing informative, as RFC-0600 requires.
 # macOS cannot pin a process to performance cores, so its timing figures are
 # informative only under RFC-0600.
 #
@@ -49,13 +52,20 @@ case "$(uname -s)" in
     cpus=$(nproc)
     ram_bytes=$(($(grep MemTotal /proc/meminfo | awk '{print $2}') * 1024))
     os="$(. /etc/os-release && echo "$PRETTY_NAME") kernel $(uname -r)"
+    virt=$(systemd-detect-virt 2>/dev/null || true)
+    os+=", virtualization ${virt:-unknown}"
     linker="cc: $(cc --version 2>&1 | sed -n 1p)"
     if [[ -n "${OXVERT_BENCH_CPU:-}" ]]; then
       first_cpu=${OXVERT_BENCH_CPU%%[,-]*}
       governor=$(cat "/sys/devices/system/cpu/cpu${first_cpu}/cpufreq/scaling_governor" 2>/dev/null || echo unknown)
       pinning="taskset -c $OXVERT_BENCH_CPU, governor $governor"
       runner=(taskset -c "$OXVERT_BENCH_CPU")
-      pinned=yes
+      if [[ "$governor" == performance ]]; then
+        pinned=yes
+      else
+        pinning+=" (no fixed frequency governor; timing is informative only)"
+        pinned=no
+      fi
     else
       pinning="none"
       pinned=no

@@ -1,0 +1,78 @@
+name: baseline
+
+# Manual RFC-0600 M0 runtime record on a GitHub-hosted Linux runner.
+# It is not a CI gate and never runs on push or pull_request.
+#
+# A hosted runner is a shared cloud VM: `taskset` pins only to a vCPU and the
+# CPU frequency governor is usually not exposed. scripts/m0-baseline.sh
+# therefore labels timing metrics "informative" (or "unstable"), never
+# "baseline". Idle RSS and idle CPU may still be baselines for this series.
+# The record is uploaded as an artifact; committing it is a separate review.
+
+on:
+  workflow_dispatch:
+    inputs:
+      cpu:
+        description: "CPU list for taskset -c (for example 1 or 2-3); empty disables pinning"
+        default: "1"
+        required: false
+        type: string
+      runs:
+        description: "Harness runs (RFC-0600 uses 3)"
+        default: "3"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: baseline-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  runtime-record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # rust-toolchain.toml still selects the pinned Rust version.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Validate inputs
+        env:
+          BENCH_CPU: ${{ inputs.cpu }}
+          BENCH_RUNS: ${{ inputs.runs }}
+        run: |
+          [[ -z "$BENCH_CPU" || "$BENCH_CPU" =~ ^[0-9]+([,-][0-9]+)*$ ]] || { echo "invalid cpu list: $BENCH_CPU" >&2; exit 2; }
+          [[ "$BENCH_RUNS" =~ ^[1-9][0-9]?$ ]] || { echo "runs must be 1-99: $BENCH_RUNS" >&2; exit 2; }
+      - name: Describe the machine
+        run: |
+          {
+            echo "## Machine"
+            echo
+            echo '```text'
+            echo "virtualization: $(systemd-detect-virt 2>/dev/null || true)"
+            echo "nproc: $(nproc)"
+            echo "cgroup cpu.max: $(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo n/a)"
+            echo "cpufreq governor (cpu0): $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo not exposed)"
+            lscpu | grep -E 'Model name|Thread|Core|Socket|NUMA node\(s\)|Hypervisor|MHz' || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run the M0 runtime series
+        env:
+          OXVERT_BENCH_CPU: ${{ inputs.cpu }}
+          OXVERT_BENCH_RUNS: ${{ inputs.runs }}
+        # --machine-idle: the job owns this runner VM and starts no other
+        # benchmark. Other tenants on the host cannot be controlled.
+        run: |
+          mkdir -p "$RUNNER_TEMP/baseline"
+          ./scripts/m0-baseline.sh --machine-idle > "$RUNNER_TEMP/baseline/m0-runtime-github-ubuntu.md"
+          cat "$RUNNER_TEMP/baseline/m0-runtime-github-ubuntu.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: m0-runtime-record-${{ github.run_id }}
+          path: ${{ runner.temp }}/baseline/
+          if-no-files-found: error
+          retention-days: 90

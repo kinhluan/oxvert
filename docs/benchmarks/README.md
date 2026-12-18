@@ -26,6 +26,8 @@ Benchmark records store measured outcomes. The first M0 runtime record is [2026-
 | Deploy/undeploy latency | not measured |
 | Resource leaks | not measured |
 
+The manual [`baseline` workflow](../../.github/workflows/baseline.yml) (`workflow_dispatch` only, not a gate) runs `scripts/m0-baseline.sh` on a GitHub-hosted Ubuntu runner and uploads the record as an artifact. That runner is a shared cloud VM with no exposed frequency governor, so its timing figures are informative under RFC-0600 even when pinned with `taskset`; idle RSS and idle CPU may be a separate Linux-VM baseline. The script labels a timing metric a baseline only when the pinned CPU reports the `performance` governor.
+
 Record CPU, OS, Rust version, linker, profile, dependency versions, cache state, and workload with any future measurement. Track clean, warm, incremental, and CI builds separately. Do not compare unlike workloads.
 
 The proposed procedure for RFC-0600's build workloads (the incremental edit, dependency prefetch, environment, and how results fill these rows) is in [build-workloads.md](build-workloads.md). It requires review before its results are treated as M0 baselines. The event-handler workload remains deferred until M2 provides a real target.
