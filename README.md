@@ -48,6 +48,17 @@ cargo run -p oxvert --example runtime
 bazelisk run //crates/oxvert:runtime
 ```
 
+## Install
+
+OxVert is not published to crates.io. Use a tagged pre-release from Git:
+
+```toml
+[dependencies]
+oxvert = { git = "https://github.com/kinhluan/oxvert", tag = "v0.0.1-alpha.1" }
+```
+
+`v0.0.1-alpha.1` is a pre-release: the API will change and M0 is not yet accepted. See the [release notes](docs/releases/v0.0.1-alpha.1.md) and the [changelog](CHANGELOG.md).
+
 ## Features available today
 
 - **Multi-reactor runtime:** dedicated reactor threads, each a Tokio current-thread runtime with a `LocalSet`.
@@ -61,6 +72,8 @@ bazelisk run //crates/oxvert:runtime
 ## Not yet implemented
 
 Verticles and deployment, worker pools, timers, the event bus, and networking. See the [roadmap](docs/roadmap.md).
+
+Accepted but not coded yet: `ResourceScope::spawn_local` and `on_close_local` for `!Send` entries (RFC-0202), and the internal `create_deployment_context` (RFC-0100).
 
 Known limits:
 - A user callback, poll or destructor that never returns blocks its reactor.
@@ -107,6 +120,9 @@ No. It borrows the Vert.x execution model (event loops, contexts, and later vert
 **How is it different from using Tokio directly?**
 Tokio is the engine underneath. OxVert adds the application layer: contexts that stay on one thread, bounded admission, isolated panics, and an owned lifecycle with shutdown deadlines.
 
+**Why not build on actix?**
+actix-rt's arbiter has the same shape as an OxVert reactor: a thread running a Tokio current-thread runtime with a `LocalSet`. But its queue is unbounded, `do_send` ignores mailbox capacity, and actor stop hooks are synchronous with no deadline. OxVert's accepted RFCs exist to guarantee bounded admission, reported panics, and async cleanup with deadlines. [RFD-0002](docs/rfd/0002-prior-art-rust-runtimes.md) compares actix, ractor, glommio and Tokio's local runtimes in detail.
+
 **Is it production-ready?**
 No. The M0 runtime and context code is in place, and M1 (ResourceScope first) is in progress. M0 is not yet accepted: it still needs stable startup, dispatch, and build baselines. APIs will change.
 
@@ -114,7 +130,8 @@ No. The M0 runtime and context code is in place, and M1 (ResourceScope first) is
 
 - [Documentation map](docs/README.md)
 - [Vision](docs/vision.md) · [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md)
-- [RFC index](docs/rfc/README.md) · [Upstream Vert.x pin](docs/upstream/vertx-pin.md)
+- [RFC index](docs/rfc/README.md) · [RFD index](docs/rfd/README.md) · [Upstream Vert.x pin](docs/upstream/vertx-pin.md)
+- [Changelog](CHANGELOG.md)
 
 ## License
 

@@ -116,7 +116,6 @@ This view would change if a measured spike showed that wrapping actix-rt or ract
 - Should OxVert spike `tokio::runtime::LocalRuntime` in place of current-thread runtime + `LocalSet`, and measure it with RFC-0600?
 - Should the M2 event-bus RFC take ractor `pg` (dispatch, broadcast, membership monitoring) as its main prior-art comparison next to Vert.x?
 - Should RFC-0201 review compare its stop deadline with ractor's `stop_and_wait(timeout)` semantics in detail?
-- Should the README FAQ carry the short "why not actix?" answer?
 
 ## Promotion path
 
