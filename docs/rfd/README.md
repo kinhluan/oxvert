@@ -38,3 +38,4 @@ Use [TEMPLATE.md](TEMPLATE.md). IDs are independent of RFC IDs.
 | ID | Status | Topic | Related RFCs |
 |---|---|---|---|
 | 0001 | Discussion | Runtime shutdown and root-scope ownership | RFC-0100, RFC-0202 |
+| 0002 | Discussion | Prior art: actix, ractor, glommio and Tokio local runtimes | RFC-0100, RFC-0101, RFC-0201, RFC-0202 |
