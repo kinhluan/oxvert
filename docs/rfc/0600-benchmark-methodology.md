@@ -250,6 +250,29 @@ There is no previous OxVert baseline to migrate. Existing "not measured" cells s
 - The product's default reactor count and queue capacity. The M0 series does not wait for them. It records one reactor.
 - The CI machine's CPU, memory, and whether it is shared. A CI record cannot be compared with a laptop record until both records exist and match the comparison rules.
 
+## Pending correction for review
+
+This section proposes a correction. It is not accepted, and the normative text above is unchanged until a review records it under RFC-0000.
+
+### Evidence
+
+Three manual runs of the [`baseline` workflow](../../.github/workflows/baseline.yml) at commit `fc28296` are recorded in [2026-12-18 GitHub-hosted Linux VMs](../benchmarks/results/2026-12-18-m0-runtime-github-linux-vm.md). Each job got a different CPU model (Intel Xeon 6975P-C, AMD EPYC 9V45, AMD EPYC 7763), and none exposed a frequency governor. Inside each job, 11 of 12 timing ratios were at or below 1.20. Across jobs, the timing medians differed by 1.6× to 3.3×. Idle RSS differed by 1.01×.
+
+A hosted runner therefore cannot produce a timing baseline under this RFC, and it cannot repeat a timing series because the CPU model is not selectable. The project has no pinned Linux machine. With the current text, M0 acceptance waits on hardware, not on any open runtime question.
+
+### Proposed change
+
+1. **M0 acceptance uses timing records, not timing baselines.** For M0 acceptance, the four timing metrics (runtime startup-to-ready, process cold start, dispatch latency, CPU time per dispatch) need one complete Linux record in which every timing metric is `informative` or `baseline`, with no `unstable` metric and no invalid sample. Idle RSS and idle CPU still need to be baselines. The concept's M0 checklist item and the roadmap item would be reworded to match when this correction is accepted.
+2. **A timing baseline stays the precondition for any timing use beyond M0.** No RFC-0601 gate, RFC-0613 budget, or cross-record timing comparison may use a timing metric until a record meets the existing baseline rule: pinned CPUs, a fixed frequency governor, and a ratio of at most 1.20.
+3. **CPU model and virtualization are part of the series identity.** A record names the virtualization type (`none` on bare metal). Two records with different CPU models, or one bare-metal and one virtualized, are different series and are not compared. This turns the observation above into a rule.
+4. **An unstable record may be repeated.** Every record is kept as a file. M0 acceptance names the record it relies on.
+
+The existing pinned-machine rule, the 1.20 limit, the three-run protocol, and the idle rules do not change.
+
+### Trade-off
+
+M0 would be accepted with timing figures that describe one machine and are not reproducible across machines. That limit is stated in the record and in the acceptance. The alternative is to keep the current rule and accept M0 only after a pinned Linux machine (for example a self-hosted runner) produces a timing baseline.
+
 ## Review record
 
 | Date | Reviewer | Decision | Reviewed commit | PR / issue |

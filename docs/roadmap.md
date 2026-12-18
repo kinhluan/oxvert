@@ -110,7 +110,7 @@ Checked against the M0 acceptance checklist in [concept section 7](oxvert-concep
 - [x] Bounded admission; no silent unbounded growth (RFC-0100)
 - [x] Graceful shutdown, rejection of new work, no orphan reactor threads (RFC-0100)
 - [x] Idle RSS and idle CPU baseline ([2026-12-13 macOS M1](benchmarks/results/2026-12-13-m0-runtime-macos-m1.md))
-- [ ] Reproducible startup-to-ready, process cold start, and context-dispatch baselines. The macOS record is unstable across runs; RFC-0600 needs a Linux machine with CPU pinning and a fixed frequency governor
+- [ ] Reproducible startup-to-ready, process cold start, and context-dispatch baselines. The macOS record is unstable across runs; RFC-0600 needs a Linux machine with CPU pinning and a fixed frequency governor. Three GitHub-hosted Linux VM records ([2026-12-18](benchmarks/results/2026-12-18-m0-runtime-github-linux-vm.md)) are stable within a job but land on different CPU models across jobs; a [pending RFC-0600 correction](rfc/0600-benchmark-methodology.md#pending-correction-for-review) proposes accepting M0 on a timing record instead of a timing baseline.
 - [ ] Reproducible clean and incremental build baseline. Not measured; RFC-0600 defines the build workloads; use the proposed [build procedure](benchmarks/build-workloads.md) after review
 - [x] On 2026-12-17, maintainer `kinhluan` [accepted the existing coverage](reviews/2026-12-15-m0-deferred-contracts-coverage.md#maintainer-decision) of RFC-0006, RFC-0007, RFC-0103, and RFC-0109 for M0 only.
 
