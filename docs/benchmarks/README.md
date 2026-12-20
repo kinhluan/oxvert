@@ -8,12 +8,12 @@ Benchmark records store measured outcomes. The first M0 runtime record is [2026-
 | Incremental business logic build (aspirational < 1 s) | not measured |
 | Incremental event handler build (aspirational < 2 s) | not measured |
 | Cold startup (aspirational < 50 ms) | not measured |
-| Runtime startup-to-ready | informative only (macOS, unstable): 21–54 µs median across 3 runs, [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md) |
-| Process cold start | informative only (macOS, unstable): 8.0–10.2 ms median across 3 runs, [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md) |
-| Dispatch latency | informative only (macOS, unstable): 3.2–8.3 µs median across 3 runs, [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md) |
-| CPU time per dispatch | informative only (macOS, unstable): 8.4–19.0 µs across 3 runs, [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md) |
-| Idle RSS | 1792 KiB (macOS `ps`, 1 reactor, 1 context), [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md) |
-| Idle CPU | ≈0 (0.000003–0.000005 of one core), [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md) |
+| Runtime startup-to-ready | informative only (macOS, unstable): 21–54 µs median across 3 runs, [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md); informative only (Linux VM, CPU model differs per job; one job unstable): 14–47 µs job medians across 3 jobs, [2026-12-18 GitHub Linux VMs](results/2026-12-18-m0-runtime-github-linux-vm.md) |
+| Process cold start | informative only (macOS, unstable): 8.0–10.2 ms median across 3 runs, [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md); informative only (Linux VM, CPU model differs per job): 0.50–0.80 ms job medians across 3 jobs, [2026-12-18 GitHub Linux VMs](results/2026-12-18-m0-runtime-github-linux-vm.md) |
+| Dispatch latency | informative only (macOS, unstable): 3.2–8.3 µs median across 3 runs, [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md); informative only (Linux VM, CPU model differs per job): 1.5–3.4 µs job medians across 3 jobs, [2026-12-18 GitHub Linux VMs](results/2026-12-18-m0-runtime-github-linux-vm.md) |
+| CPU time per dispatch | informative only (macOS, unstable): 8.4–19.0 µs across 3 runs, [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md); informative only (Linux VM, CPU model differs per job): 2.6–7.3 µs job medians across 3 jobs, [2026-12-18 GitHub Linux VMs](results/2026-12-18-m0-runtime-github-linux-vm.md) |
+| Idle RSS | 1792 KiB (macOS `ps`, 1 reactor, 1 context), [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md); 2692–2716 KiB (Linux VM `VmRSS`, 3 jobs), [2026-12-18 GitHub Linux VMs](results/2026-12-18-m0-runtime-github-linux-vm.md) |
+| Idle CPU | ≈0 (0.000003–0.000005 of one core), [2026-12-13 macOS M1](results/2026-12-13-m0-runtime-macos-m1.md); ≈0 (0.000003–0.000005, Linux VM), [2026-12-18 GitHub Linux VMs](results/2026-12-18-m0-runtime-github-linux-vm.md) |
 | CPU time per completed operation | not measured |
 | Binary size | not measured |
 | Dependency count | not measured |
