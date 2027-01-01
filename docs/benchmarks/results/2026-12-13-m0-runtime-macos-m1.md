@@ -58,7 +58,7 @@ Load average (1 / 5 / 15 min), before and after each run:
 
 ## Interpretation
 
-- Idle RSS and idle CPU were identical or near-identical in all three runs. They are the M0 baseline on this machine: about 1.8 MiB resident and effectively zero CPU with one reactor and one context.
+- Idle RSS and idle CPU were identical or near-identical in all three runs. Idle RSS is the M0 baseline on this machine: about 1.8 MiB resident with one reactor and one context. Idle CPU was effectively zero. **Correction (2027-01-01):** idle CPU is not a baseline, despite the status in the table above, because the harness discarded the CPU-time numerator and wall-time denominator that RFC-0600 requires.
 - Startup-to-ready, dispatch latency, and CPU per dispatch split into two levels across runs (about 21 µs vs 53 µs startup, 3 µs vs 8 µs dispatch). The split is between runs. Run 1's startup samples (17.9–33.3 µs) do not overlap those of runs 2 and 3 (44.0–150.0 µs), and the same holds for dispatch minimums (1.7 µs vs 6.0–6.5 µs). Individual samples within a run still have long tails. The slower level matches efficiency-core placement: forcing the harness onto efficiency cores reproduces it (see the experiment below). These figures are recorded but are not a baseline. Under the amended RFC-0600, macOS timing figures are informative only, because macOS cannot pin a process to performance cores. A per-run median of 50 samples does not remove this kind of noise.
 - Earlier runs on the same machine (not committed) gave startup medians of 19, 45 and 70 µs, the last one on battery power.
 - None of these figures is a budget or a CI gate.

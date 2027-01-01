@@ -2,7 +2,9 @@
 
 Method: RFC-0600 M0 runtime series, produced by the manual [`baseline` workflow](../../../.github/workflows/baseline.yml) at commit `fc282962a85c4047c47c63da4d07bdd0b4a315d8`, with `cpu=1` and `runs=3`. These values are records, not budgets or CI gates.
 
-Each job ran on a GitHub-hosted `ubuntu-latest` runner: a KVM guest on AWS (`systemd-detect-virt`: `amazon`), 4 vCPUs, 15 GiB RAM, harness pinned with `taskset -c 1`. The CPU frequency governor is not exposed and `cgroup cpu.max` is absent, so under RFC-0600 every timing metric is informative at best. Idle RSS and idle CPU may be a baseline; they form a Linux VM series, separate from macOS.
+Each job ran on a GitHub-hosted `ubuntu-latest` runner: a cloud VM with 4 vCPUs and 15 GiB RAM, harness pinned with `taskset -c 1`. The jobs did not share a virtualization type: `systemd-detect-virt` reports `amazon` for job 50299219346 (AWS kernel) and `microsoft` for jobs 50306377942 and 50306399040 (Azure kernel). The CPU frequency governor is not exposed and `cgroup cpu.max` is absent, so under RFC-0600 every timing metric is informative at best. Idle RSS may be a baseline; it forms a Linux VM series, separate from macOS.
+
+**Correction (2027-01-01):** idle CPU in this file is not a baseline. RFC-0600 requires the CPU-time numerator and wall-time denominator, but the harness at this commit discarded both and printed only the median fraction, so they cannot be recovered. The `baseline` status on the idle CPU rows in the embedded records below is the script's original output, left unchanged.
 
 ## Across jobs
 
@@ -15,7 +17,7 @@ Each cell is that job's median of 3 run medians, with the job's own max/min run-
 | CPU per dispatch (ns) | 2600 (1.11, informative) | 5620 (1.10, informative) | 7260 (1.10, informative) | 2.79 |
 | Process cold start (ns) | 499563 (1.02, informative) | 571474 (1.04, informative) | 797772 (1.20, informative) | 1.60 |
 | Idle RSS (KiB) | 2696 (baseline) | 2692 (baseline) | 2716 (baseline) | 1.01 |
-| Idle CPU (fraction of one core) | 0.000003 (baseline) | 0.000003 (baseline) | 0.000005 (baseline) | n/a (fraction near zero) |
+| Idle CPU (fraction of one core) | 0.000003 (incomplete) | 0.000003 (incomplete) | 0.000005 (incomplete) | n/a (fraction near zero) |
 
 ## Findings
 

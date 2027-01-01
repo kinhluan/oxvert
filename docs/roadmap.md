@@ -79,7 +79,7 @@ TCP, HTTP, a Vert.x bridge, a distributed bus, and production hardening are late
 | License | Apache-2.0 approved by the project owner; review third-party obligations before incorporating upstream code |
 | MSRV and platforms | Rust 2024 proposed; exact MSRV and support matrix open |
 | Name availability | OxVert chosen; crates.io and trademark availability not verified |
-| Performance | RFC-0600 is Accepted. It defines the measurement method and the M0 harness. The first record (2026-12-13, macOS M1) gives an idle RSS/CPU baseline; startup and dispatch were unstable across runs |
+| Performance | RFC-0600 is Accepted. It defines the measurement method and the M0 harness. The first record (2026-12-13, macOS M1) gives an idle RSS baseline; its idle CPU record is incomplete; startup and dispatch were unstable across runs |
 | Build system | Cargo owns the lockfile and stays the compatibility build. Bazel tests the workspace beside Cargo. Remote cache, remote execution, and a measured compilation baseline are later |
 
 ## M0 start gate
@@ -109,9 +109,10 @@ Checked against the M0 acceptance checklist in [concept section 7](oxvert-concep
 - [x] Panic behavior tested under unwind; abort policy stated (RFC-0100)
 - [x] Bounded admission; no silent unbounded growth (RFC-0100)
 - [x] Graceful shutdown, rejection of new work, no orphan reactor threads (RFC-0100)
-- [x] Idle RSS and idle CPU baseline ([2026-12-13 macOS M1](benchmarks/results/2026-12-13-m0-runtime-macos-m1.md))
+- [x] Idle RSS baseline ([2026-12-13 macOS M1](benchmarks/results/2026-12-13-m0-runtime-macos-m1.md))
+- [ ] Idle CPU baseline. Reopened on 2027-01-01: the existing records omit the CPU-time numerator and wall-time denominator RFC-0600 requires. The harness now prints them; a new record is needed
 - [ ] Reproducible startup-to-ready, process cold start, and context-dispatch baselines. The macOS record is unstable across runs; RFC-0600 needs a Linux machine with CPU pinning and a fixed frequency governor. Three GitHub-hosted Linux VM records ([2026-12-18](benchmarks/results/2026-12-18-m0-runtime-github-linux-vm.md)) are stable within a job but land on different CPU models across jobs; a [pending RFC-0600 correction](rfc/0600-benchmark-methodology.md#pending-correction-for-review) proposes accepting M0 on a timing record instead of a timing baseline.
-- [ ] Reproducible clean and incremental build baseline. Not measured; RFC-0600 defines the build workloads; use the proposed [build procedure](benchmarks/build-workloads.md) after review
+- [ ] Reproducible clean and incremental build baseline. Not measured; RFC-0600 defines the build workloads; use the proposed [build procedure](benchmarks/build-workloads.md) after review. That procedure now proposes allowing a hosted VM, with limits on use in the [pending RFC-0600 correction](rfc/0600-benchmark-methodology.md#build-baseline-separate-decision)
 - [x] On 2026-12-17, maintainer `kinhluan` [accepted the existing coverage](reviews/2026-12-15-m0-deferred-contracts-coverage.md#maintainer-decision) of RFC-0006, RFC-0007, RFC-0103, and RFC-0109 for M0 only.
 
 M0 is accepted when every item is checked on a commit with green CI. No numerical budget is part of acceptance.
