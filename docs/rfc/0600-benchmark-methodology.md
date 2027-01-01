@@ -263,9 +263,20 @@ A hosted runner therefore cannot produce a timing baseline under this RFC, and i
 ### Proposed change
 
 1. **M0 acceptance uses timing records, not timing baselines.** For M0 acceptance, the four timing metrics (runtime startup-to-ready, process cold start, dispatch latency, CPU time per dispatch) need one complete Linux record in which every timing metric is `informative` or `baseline`, with no `unstable` metric and no invalid sample. Idle RSS and idle CPU still need to be baselines. The concept's M0 checklist item and the roadmap item would be reworded to match when this correction is accepted.
-2. **A timing baseline stays the precondition for any timing use beyond M0.** No RFC-0601 gate, RFC-0613 budget, or cross-record timing comparison may use a timing metric until a record meets the existing baseline rule: pinned CPUs, a fixed frequency governor, and a ratio of at most 1.20.
+2. **A timing baseline stays the precondition for any timing use beyond M0.** No RFC-0601 gate, RFC-0613 budget, or cross-record timing comparison may use a timing metric unless every record it relies on meets the existing baseline rule: pinned CPUs, a fixed frequency governor, and a ratio of at most 1.20. In a comparison, that means both records, not one of them.
 3. **CPU model and virtualization are part of the series identity.** A record names the virtualization type (`none` on bare metal). Two records with different CPU models, or one bare-metal and one virtualized, are different series and are not compared. This turns the observation above into a rule.
 4. **An unstable record may be repeated.** Every record is kept as a file. M0 acceptance names the record it relies on.
+
+### Build baseline (separate decision)
+
+This part can be accepted or rejected independently of items 1–4.
+
+The pinned-machine rule above covers the four runtime timing metrics. It does not cover build wall time, and this RFC does not say which machine a build baseline needs. The proposed [build procedure](../benchmarks/build-workloads.md) had asked for the same dedicated Linux machine, which would leave the M0 build item waiting on the same missing hardware.
+
+5. **M0 accepts a build record from a hosted VM.** The record has all Cargo workloads in the `clean` and `incremental` states, three valid samples each, taken in one job on one machine. It reports every sample, the median, and the largest sample divided by the smallest. That ratio is reported without a limit: no build record exists yet from which to choose one.
+6. **Such a record has no use beyond M0.** An RFC-0601 gate, a budget, or a cross-record build comparison needs records from a machine with fixed CPUs and a fixed frequency governor. Item 3 applies to build records too.
+
+No build has been measured under this proposal.
 
 The existing pinned-machine rule, the 1.20 limit, the three-run protocol, and the idle rules do not change.
 

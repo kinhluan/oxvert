@@ -22,7 +22,11 @@ Fetching crates is preparation, not compilation. Before the first sample, run `c
 
 ## Environment
 
-Use the same dedicated Linux machine as the runtime timing series. Pin each build to the same fixed CPU set, set and record the `performance` governor, and run no other build or benchmark at the same time. Record the commit, Rust and Bazel toolchains, linker, CPU and RAM, OS, lockfile hashes, exact command, profile, cache state, CPU affinity, governor, and all three sample times, as RFC-0600 requires.
+Prefer a dedicated Linux machine: pin each build to the same fixed CPU set and set the `performance` governor.
+
+Without one, a hosted VM may supply the M0 record, if the [pending RFC-0600 correction](../rfc/0600-benchmark-methodology.md#build-baseline-separate-decision) is accepted. Take every Cargo sample of that record in one job on one VM, because another job may get a different CPU model. Such a record describes one machine and is not compared with another record.
+
+In both cases, run no other build or benchmark at the same time. Report the largest sample divided by the smallest for each workload and cache state. Record the commit, Rust and Bazel toolchains, linker, CPU and RAM, OS, lockfile hashes, exact command, profile, cache state, CPU affinity, governor (or `unknown`), virtualization type, and all three sample times, as RFC-0600 requires.
 
 Measure each command with a monotonic clock around the child process. For example:
 

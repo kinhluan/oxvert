@@ -163,10 +163,13 @@ fn ready_child() -> Fallible<()> {
 }
 
 /// Idle RSS and idle CPU: five fresh processes, medians of their readings.
+/// RFC-0600 requires a record to keep each sample's CPU-time numerator and
+/// wall-time denominator, so both are printed in sample order.
 fn idle() -> Fallible<()> {
     let exe = std::env::current_exe()?;
     let mut rss = Vec::with_capacity(IDLE_PROCESSES);
     let mut fractions = Vec::with_capacity(IDLE_PROCESSES);
+    let mut samples = Vec::with_capacity(IDLE_PROCESSES);
     for _ in 0..IDLE_PROCESSES {
         let mut child = Command::new(&exe)
             .arg("idle-child")
@@ -190,10 +193,16 @@ fn idle() -> Fallible<()> {
         };
         rss.push(field("rss_kib:")?);
         fractions.push(field("cpu_fraction:")?);
+        samples.push((field("cpu_ns:")?, field("wall_ns:")?));
     }
     println!("idle_interval_s: {}", IDLE_INTERVAL.as_secs());
     println!("idle_rss_tool: {}", rss_tool());
     println!("idle_rss_kib_median: {}", median_f64(&mut rss));
+    for (index, (cpu_ns, wall_ns)) in samples.iter().enumerate() {
+        let sample = index + 1;
+        println!("idle_cpu_sample_{sample}_cpu_ns: {cpu_ns}");
+        println!("idle_cpu_sample_{sample}_wall_ns: {wall_ns}");
+    }
     println!(
         "idle_cpu_fraction_median: {:.6}",
         median_f64(&mut fractions)
